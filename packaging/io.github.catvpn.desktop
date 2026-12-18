@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Cat VPN
+Comment=Lightweight OpenVPN client with WEB_AUTH/SAML and OTP support
+Exec=cat-vpn
+Icon=io.github.catvpn
+Terminal=false
+Categories=Network;VPN;GTK;
+StartupNotify=true
+StartupWMClass=io.github.catvpn
+Keywords=VPN;OpenVPN;SAML;SSO;Network;

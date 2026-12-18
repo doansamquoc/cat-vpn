@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=io.github.catvpn.Helper
+Exec=/usr/libexec/cat-vpn-helper
+User=root
+SystemdService=cat-vpn-helper.service

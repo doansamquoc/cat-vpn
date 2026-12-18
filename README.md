@@ -1,0 +1,111 @@
+# Cat VPN
+
+Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides a convenient desktop interface for connecting to VPN profiles and managing VPN engines without using the terminal for everyday operations.
+
+## Features
+
+- Import `.ovpn` configuration files or create profiles manually.
+- Manage multiple VPN profiles and connect from the main window or system tray.
+- OpenVPN authentication with username and password, client certificates, one-time passwords (OTP), and browser-based WEB_AUTH/SAML sign-in, including AWS Client VPN flows.
+- Live connection status, VPN IP, connection duration, traffic totals, and download/upload speed charts.
+- Connection logs with copy, export, and clear actions.
+- VPN engine management with package installation, repair, and removal through system authorization.
+- System, light, and dark appearance options, with native window decoration and global menu integration on supported desktops.
+- Close-to-tray behavior, desktop notifications, startup connection, and login autostart options. UI updates are suspended when hidden to reduce background resource use.
+
+## Supported VPN Engines
+
+| Engine | Status |
+| --- | --- |
+| OpenVPN 2.6+ | Supported |
+| WireGuard | Planned backend integration |
+
+## Installation
+
+Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, system D-Bus, and PolicyKit. The Debian package is built on Ubuntu 24.04 and requires the OpenVPN engine for OpenVPN connections. A desktop Secret Service provider enables optional password and key passphrase storage.
+
+Install the generated `.deb` package using APT. Replace the example filename with the package you downloaded or built.
+
+```sh
+sudo apt install ./dist/cat-vpn_0.1.0~beta.202612181418-1_amd64.deb
+```
+
+Launch **Cat VPN** from your application menu, or run:
+
+```sh
+cat-vpn
+```
+
+## Quick Start
+
+1. Open the navigation menu and choose **Import .ovpn** or **Add Manually**.
+2. Select a profile and click **Connect**.
+3. Complete any credentials, OTP, certificate passphrase, or browser sign-in prompts requested by the server.
+4. View connection information and live traffic on the home screen. Use **Connection Logs** for troubleshooting.
+5. Click **Disconnect** to end the connection. With **Minimize to System Tray** enabled, closing the window keeps the VPN connected.
+
+Open **Settings** to manage the installed VPN engines, appearance, notifications, and startup behavior.
+
+## Build from Source
+
+Use Linux or WSL2 with Ubuntu 24.04. Install the system dependencies and ensure stable Rust is installed.
+
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev librsvg2-common openvpn
+rustup component add rustfmt clippy
+cargo install cargo-deb --locked
+```
+
+For this repository's Windows development environment, launch the Ubuntu WSL2 distribution and enter the mounted project directory.
+
+```powershell
+wsl -d ubuntu-24.04
+```
+
+```sh
+cd /mnt/d/Projects/cat-vpn
+export CARGO_TARGET_DIR="$HOME/.cache/cat-vpn-target"
+```
+
+Run the checks and build the Debian package from the repository root.
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace --release
+cargo deb -p cat-vpn-gui --no-build -o dist/
+```
+
+The package is written to `dist/`. A release build packages both the desktop application and privileged helper alongside their service, authorization, and desktop integration files. GitHub Actions runs the same test, lint, build, and packaging steps on Ubuntu 24.04.
+
+For GUI development on Linux, use `cargo run -p cat-vpn-gui`. Connection testing requires the installed helper service and OpenVPN. The supplied `Dockerfile` also builds a Debian package into `/out` within the image.
+
+## Project Structure
+
+```text
+crates/
+  cat-vpn-core/     Profile models, storage, engine manifests, shared VPN API
+  cat-vpn-helper/   Privileged service, authorization, VPN backends
+  cat-vpn-gui/      GTK4/libadwaita desktop interface, tray, global menu
+assets/icons/       Application and tray icons
+packaging/          Debian integration, systemd, D-Bus, and PolicyKit
+dist/               Generated Debian packages
+```
+
+The GUI runs in the desktop session. A system D-Bus service performs privileged VPN operations after PolicyKit authorization. The OpenVPN backend uses the management interface for authentication, connection state, and traffic statistics.
+
+## Configuration and Troubleshooting
+
+- Profiles are stored in `~/.local/share/cat-vpn/profiles/` by default. Settings are stored in `~/.config/cat-vpn/settings.json`. XDG directory overrides are respected.
+- Saved passwords and key passphrases are stored using the desktop Secret Service when available.
+- Use **Connection Logs** to inspect or export connection messages. For helper diagnostics, use `journalctl -u cat-vpn-helper.service` on a systemd-based installation.
+- Redact credentials, private keys, VPN endpoints, and other sensitive information before sharing diagnostic files.
+
+## Contributing
+
+See [AGENTS.md](AGENTS.md) for contributor guidelines, testing conventions, and packaging workflow.
+
+## License
+
+MIT, as declared in the workspace manifest.

@@ -1,0 +1,6 @@
+/target
+/dist
+/logs
+*.deb
+.DS_Store
+Cargo.lock

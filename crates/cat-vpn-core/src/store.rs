@@ -1,0 +1,318 @@
+use crate::ovpn::{generate_ovpn, parse_ovpn_summary};
+use crate::profile::{now_epoch_secs, AppSettings, ProfileSource, VpnProfile};
+use crate::protocol::AuthMode;
+use std::fs;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("Could not determine XDG data/config directory")]
+    MissingBaseDir,
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("Profile {0} not found")]
+    NotFound(Uuid),
+}
+
+#[derive(Debug, Clone)]
+pub struct ProfileStore {
+    data_dir: PathBuf,
+    config_dir: PathBuf,
+}
+
+impl ProfileStore {
+    pub fn new_default() -> Result<Self, StoreError> {
+        let data_base = dirs::data_local_dir().ok_or(StoreError::MissingBaseDir)?;
+        let config_base = dirs::config_dir().ok_or(StoreError::MissingBaseDir)?;
+        let store = Self {
+            data_dir: data_base.join("cat-vpn"),
+            config_dir: config_base.join("cat-vpn"),
+        };
+        store.ensure_dirs()?;
+        Ok(store)
+    }
+
+    pub fn new_with_dirs(data_dir: PathBuf, config_dir: PathBuf) -> Result<Self, StoreError> {
+        let store = Self {
+            data_dir,
+            config_dir,
+        };
+        store.ensure_dirs()?;
+        Ok(store)
+    }
+
+    fn profiles_root(&self) -> PathBuf {
+        self.data_dir.join("profiles")
+    }
+
+    fn profile_dir(&self, id: Uuid) -> PathBuf {
+        self.profiles_root().join(id.to_string())
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.config_dir.join("settings.json")
+    }
+
+    fn ensure_dirs(&self) -> Result<(), StoreError> {
+        ensure_private_dir(&self.data_dir)?;
+        ensure_private_dir(&self.profiles_root())?;
+        ensure_private_dir(&self.config_dir)?;
+        Ok(())
+    }
+
+    pub fn list_profiles(&self) -> Result<Vec<VpnProfile>, StoreError> {
+        let root = self.profiles_root();
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+        let mut profiles = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let json_path = entry.path().join("profile.json");
+            if !json_path.exists() {
+                continue;
+            }
+            let data = fs::read_to_string(&json_path)?;
+            match serde_json::from_str::<VpnProfile>(&data) {
+                Ok(mut p) => {
+                    self.reconcile_legacy_auth_mode(&mut p);
+                    profiles.push(p);
+                }
+                Err(_) => continue,
+            }
+        }
+        profiles.sort_by_key(|a| a.name.to_lowercase());
+        Ok(profiles)
+    }
+
+    pub fn get_profile(&self, id: Uuid) -> Result<VpnProfile, StoreError> {
+        let json_path = self.profile_dir(id).join("profile.json");
+        if !json_path.exists() {
+            return Err(StoreError::NotFound(id));
+        }
+        let data = fs::read_to_string(json_path)?;
+        let mut profile: VpnProfile = serde_json::from_str(&data)?;
+        self.reconcile_legacy_auth_mode(&mut profile);
+        Ok(profile)
+    }
+
+    /// Re-parses legacy imported `.ovpn` profiles whose `auth_mode` defaulted to `WebAuthSaml`
+    /// under older parser rules, unless the user explicitly chose the auth mode in Edit Profile.
+    fn reconcile_legacy_auth_mode(&self, profile: &mut VpnProfile) {
+        if profile.source == ProfileSource::ImportedOvpn
+            && !profile.openvpn.auth_mode_user_set
+            && profile.openvpn.auth_mode == AuthMode::WebAuthSaml
+        {
+            if let Some(raw) = profile.openvpn.raw_ovpn.as_deref() {
+                let summary = parse_ovpn_summary(raw);
+                if summary.auth_mode != AuthMode::WebAuthSaml {
+                    profile.openvpn.auth_mode = summary.auth_mode;
+                    let _ = self.save_profile(profile);
+                }
+            }
+        }
+    }
+
+    pub fn save_profile(&self, profile: &VpnProfile) -> Result<(), StoreError> {
+        let dir = self.profile_dir(profile.id);
+        ensure_private_dir(&dir)?;
+
+        let json = serde_json::to_string_pretty(profile)?;
+        write_private_file(&dir.join("profile.json"), &json)?;
+
+        let ovpn = self.effective_ovpn(profile);
+        write_private_file(&dir.join("config.ovpn"), &ovpn)?;
+        Ok(())
+    }
+
+    pub fn delete_profile(&self, id: Uuid) -> Result<(), StoreError> {
+        let dir = self.profile_dir(id);
+        if !dir.exists() {
+            return Err(StoreError::NotFound(id));
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    pub fn duplicate_profile(&self, id: Uuid) -> Result<VpnProfile, StoreError> {
+        let mut copy = self.get_profile(id)?;
+        let now = now_epoch_secs();
+        copy.id = Uuid::new_v4();
+        copy.name = format!("{} (Copy)", copy.name);
+        copy.created_at = now;
+        copy.updated_at = now;
+        self.save_profile(&copy)?;
+        Ok(copy)
+    }
+
+    pub fn effective_ovpn(&self, profile: &VpnProfile) -> String {
+        if profile.source == ProfileSource::ImportedOvpn {
+            if let Some(ref raw) = profile.openvpn.raw_ovpn {
+                if !raw.trim().is_empty() {
+                    return raw.clone();
+                }
+            }
+        }
+        generate_ovpn(&profile.openvpn)
+    }
+
+    pub fn load_settings(&self) -> Result<AppSettings, StoreError> {
+        let path = self.settings_path();
+        if !path.exists() {
+            return Ok(AppSettings::default());
+        }
+        let data = fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&data)?)
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), StoreError> {
+        ensure_private_dir(&self.config_dir)?;
+        let json = serde_json::to_string_pretty(settings)?;
+        write_private_file(&self.settings_path(), &json)?;
+        Ok(())
+    }
+}
+
+fn ensure_private_dir(path: &Path) -> Result<(), StoreError> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn write_private_file(path: &Path, content: &str) -> Result<(), StoreError> {
+    fs::write(path, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::OpenVpnConfig;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_store() -> (ProfileStore, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("cat_vpn_store_{nanos}"));
+        let store = ProfileStore::new_with_dirs(root.join("data"), root.join("config")).unwrap();
+        (store, root)
+    }
+
+    #[test]
+    fn crud_duplicate_and_settings_round_trip() {
+        let (store, root) = temp_store();
+        let profile = VpnProfile::new_manual(
+            "Work VPN".into(),
+            OpenVpnConfig {
+                remote_host: "vpn.work.local".into(),
+                ca_cert_pem: Some("CA".into()),
+                ..Default::default()
+            },
+        );
+        store.save_profile(&profile).unwrap();
+
+        let list = store.list_profiles().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, profile.id);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.profile_dir(profile.id).join("profile.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let dup = store.duplicate_profile(profile.id).unwrap();
+        assert_ne!(dup.id, profile.id);
+        assert_eq!(store.list_profiles().unwrap().len(), 2);
+
+        store.delete_profile(dup.id).unwrap();
+        assert_eq!(store.list_profiles().unwrap().len(), 1);
+
+        let settings = AppSettings {
+            minimize_to_tray: false,
+            last_profile_id: Some(profile.id),
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+        let loaded = store.load_settings().unwrap();
+        assert_eq!(loaded, settings);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reconciles_legacy_imported_auth_mode_unless_user_set() {
+        let (store, root) = temp_store();
+        let raw_ovpn = "client\nremote 1.2.3.4 1194\nauth-user-pass\n<ca>\nCA\n</ca>\n";
+
+        let legacy_profile = VpnProfile {
+            id: Uuid::new_v4(),
+            name: "Legacy UserPass".into(),
+            protocol: crate::protocol::VpnProtocol::OpenVpn,
+            source: ProfileSource::ImportedOvpn,
+            openvpn: OpenVpnConfig {
+                remote_host: "1.2.3.4".into(),
+                remote_port: 1194,
+                auth_mode: AuthMode::WebAuthSaml,
+                auth_mode_user_set: false,
+                raw_ovpn: Some(raw_ovpn.into()),
+                ..Default::default()
+            },
+            created_at: 1,
+            updated_at: 1,
+        };
+        store.save_profile(&legacy_profile).unwrap();
+
+        let explicit_profile = VpnProfile {
+            id: Uuid::new_v4(),
+            name: "Explicit WebAuth".into(),
+            protocol: crate::protocol::VpnProtocol::OpenVpn,
+            source: ProfileSource::ImportedOvpn,
+            openvpn: OpenVpnConfig {
+                remote_host: "1.2.3.4".into(),
+                remote_port: 1194,
+                auth_mode: AuthMode::WebAuthSaml,
+                auth_mode_user_set: true,
+                raw_ovpn: Some(raw_ovpn.into()),
+                ..Default::default()
+            },
+            created_at: 1,
+            updated_at: 1,
+        };
+        store.save_profile(&explicit_profile).unwrap();
+
+        let loaded_legacy = store.get_profile(legacy_profile.id).unwrap();
+        assert_eq!(loaded_legacy.openvpn.auth_mode, AuthMode::UserPass);
+
+        let loaded_explicit = store.get_profile(explicit_profile.id).unwrap();
+        assert_eq!(loaded_explicit.openvpn.auth_mode, AuthMode::WebAuthSaml);
+
+        let listed = store.list_profiles().unwrap();
+        assert_eq!(listed.len(), 2);
+
+        let _ = fs::remove_dir_all(root);
+    }
+}

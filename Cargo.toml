@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cat-vpn-core",
+    "crates/cat-vpn-helper",
+    "crates/cat-vpn-gui",
+]
+
+[workspace.package]
+version = "0.1.0-beta.202612181418"
+edition = "2021"
+license = "MIT"
+authors = ["Cat VPN Contributors"]
+
+[workspace.dependencies]
+cat-vpn-core = { path = "crates/cat-vpn-core" }
+tokio = { version = "1", features = ["rt", "net", "io-util", "process", "sync", "time", "macros", "signal"] }
+zbus = { version = "4", default-features = false, features = ["tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dirs = "5"
+url = "2"
+base64 = "0.22"
+percent-encoding = "2"
+async-channel = "2"
+gtk4 = { version = "0.9", features = ["v4_14"] }
+gdk4-x11 = "0.9"
+libadwaita = { version = "0.7", features = ["v1_5"] }
+ksni = "0.3"
+oo7 = { version = "0.4", default-features = false, features = ["tokio", "native_crypto"] }
+x11rb = "0.13"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

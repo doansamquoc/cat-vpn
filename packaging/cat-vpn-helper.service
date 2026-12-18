@@ -1,0 +1,14 @@
+[Unit]
+Description=Cat VPN Privileged Helper Daemon
+After=network.target dbus.service
+
+[Service]
+Type=dbus
+BusName=io.github.catvpn.Helper
+ExecStart=/usr/libexec/cat-vpn-helper
+RuntimeDirectory=cat-vpn
+RuntimeDirectoryMode=0700
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

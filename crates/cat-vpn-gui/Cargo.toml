@@ -1,0 +1,54 @@
+[package]
+name = "cat-vpn-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Lightweight GTK4 + Libadwaita OpenVPN client with WEB_AUTH/SAML and OTP support"
+
+[[bin]]
+name = "cat-vpn"
+path = "src/main.rs"
+
+[dependencies]
+cat-vpn-core.workspace = true
+tokio.workspace = true
+zbus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dirs.workspace = true
+async-channel.workspace = true
+gtk4.workspace = true
+gdk4-x11.workspace = true
+libadwaita.workspace = true
+ksni.workspace = true
+oo7.workspace = true
+x11rb.workspace = true
+
+[package.metadata.deb]
+name = "cat-vpn"
+maintainer = "Cat VPN Contributors <dev@cat-vpn.local>"
+copyright = "2026 Cat VPN Contributors"
+license-file = ["../../Cargo.toml", "0"]
+depends = "libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), librsvg2-common, polkitd | policykit-1, xdg-utils"
+recommends = "openvpn (>= 2.6)"
+section = "net"
+priority = "optional"
+maintainer-scripts = "../../packaging/deb/"
+assets = [
+    ["target/release/cat-vpn", "usr/bin/cat-vpn", "755"],
+    ["target/release/cat-vpn-helper", "usr/libexec/cat-vpn-helper", "755"],
+    ["../../packaging/cat-vpn-dns-hook.sh", "usr/lib/cat-vpn/cat-vpn-dns-hook.sh", "755"],
+    ["../../packaging/io.github.catvpn.desktop", "usr/share/applications/io.github.catvpn.desktop", "644"],
+    ["../../assets/icons/icon.svg", "usr/share/icons/hicolor/scalable/apps/io.github.catvpn.svg", "644"],
+    ["../../assets/icons/tray-connected.svg", "usr/share/icons/hicolor/scalable/apps/cat-vpn-tray-connected.svg", "644"],
+    ["../../assets/icons/tray-connecting.svg", "usr/share/icons/hicolor/scalable/apps/cat-vpn-tray-connecting.svg", "644"],
+    ["../../assets/icons/tray.svg", "usr/share/icons/hicolor/scalable/apps/cat-vpn-tray.svg", "644"],
+    ["../../packaging/io.github.catvpn.Helper.conf", "usr/share/dbus-1/system.d/io.github.catvpn.Helper.conf", "644"],
+    ["../../packaging/io.github.catvpn.Helper.service", "usr/share/dbus-1/system-services/io.github.catvpn.Helper.service", "644"],
+    ["../../packaging/cat-vpn-helper.service", "usr/lib/systemd/system/cat-vpn-helper.service", "644"],
+    ["../../packaging/io.github.catvpn.policy", "usr/share/polkit-1/actions/io.github.catvpn.policy", "644"],
+]

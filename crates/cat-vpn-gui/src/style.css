@@ -1,0 +1,100 @@
+.action-strip {
+    min-height: 28px;
+}
+
+.drawer-panel {
+    background-color: @window_bg_color;
+    border-right: 1px solid alpha(@window_fg_color, 0.1);
+}
+
+.drawer-header {
+    padding: 12px 12px 10px 14px;
+}
+
+.drawer-badge {
+    font-size: 0.72em;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.12);
+}
+
+.hero-card {
+    padding: 16px;
+}
+
+.hero-card .dim-label,
+row .subtitle {
+    opacity: 0.85;
+}
+
+.profile-title {
+    font-size: 1.65em;
+    font-weight: 700;
+}
+
+.connection-status {
+    font-weight: 600;
+    font-size: 0.95em;
+}
+
+.connection-status.disconnected,
+.connection-status.error {
+    color: @error_color;
+}
+
+.connection-status.connecting {
+    color: @warning_color;
+}
+
+.connection-status.connected {
+    color: @success_color;
+}
+
+.traffic-chart {
+    background-color: alpha(@window_fg_color, 0.04);
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+
+.traffic-chart label {
+    font-size: 0.85em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.traffic-download {
+    color: @accent_color;
+}
+
+.traffic-upload {
+    color: @success_color;
+}
+
+.metric-box {
+    padding: 6px 8px;
+    border-radius: 8px;
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
+.metric-label {
+    font-size: 0.78em;
+    opacity: 0.85;
+}
+
+.metric-value {
+    font-size: 0.88em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.log-view {
+    font-family: monospace;
+    font-size: 0.82em;
+    padding: 10px;
+}
+
+.custom-directives-view {
+    font-family: monospace;
+    font-size: 0.85em;
+}

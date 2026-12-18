@@ -1,0 +1,23 @@
+[package]
+name = "cat-vpn-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "cat-vpn-helper"
+path = "src/main.rs"
+
+[dependencies]
+cat-vpn-core.workspace = true
+tokio.workspace = true
+zbus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+base64.workspace = true
+percent-encoding.workspace = true
