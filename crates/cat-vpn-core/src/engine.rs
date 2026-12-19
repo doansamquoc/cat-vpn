@@ -54,10 +54,7 @@ pub fn builtin_engines() -> Vec<EngineManifest> {
             description: "OpenVPN 2.6+ engine supporting WEB_AUTH/SAML, OTP, mTLS, and User/Pass."
                 .into(),
             implemented: true,
-            binaries: vec![
-                "/usr/sbin/openvpn".into(),
-                "/usr/bin/openvpn".into(),
-            ],
+            binaries: vec!["/usr/sbin/openvpn".into(), "/usr/bin/openvpn".into()],
             source: PackageSource::Apt {
                 packages: vec!["openvpn".into()],
                 version_constraint: Some(">= 2.6".into()),
@@ -69,10 +66,7 @@ pub fn builtin_engines() -> Vec<EngineManifest> {
             description: "WireGuard kernel VPN tools (backend integration coming in next release)."
                 .into(),
             implemented: false,
-            binaries: vec![
-                "/usr/bin/wg-quick".into(),
-                "/usr/sbin/wg-quick".into(),
-            ],
+            binaries: vec!["/usr/bin/wg-quick".into(), "/usr/sbin/wg-quick".into()],
             source: PackageSource::Apt {
                 packages: vec!["wireguard-tools".into()],
                 version_constraint: None,

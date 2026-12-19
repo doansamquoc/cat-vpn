@@ -400,9 +400,6 @@ mod tests {
 
     #[test]
     fn escapes_mgmt_args() {
-        assert_eq!(
-            format_mgmt_arg(r#"pa"ss\word"#),
-            r#""pa\"ss\\word""#
-        );
+        assert_eq!(format_mgmt_arg(r#"pa"ss\word"#), r#""pa\"ss\\word""#);
     }
 }

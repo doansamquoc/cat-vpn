@@ -81,8 +81,12 @@ impl NavDrawer {
             .build();
 
         let (row_home, _) = build_nav_row("main", "go-home-symbolic", "Home", false);
-        let (row_logs, logs_badge_opt) =
-            build_nav_row("logs", "utilities-terminal-symbolic", "Connection Logs", true);
+        let (row_logs, logs_badge_opt) = build_nav_row(
+            "logs",
+            "utilities-terminal-symbolic",
+            "Connection Logs",
+            true,
+        );
         let (row_settings, _) =
             build_nav_row("settings", "emblem-system-symbolic", "Settings", false);
         let (row_about, _) = build_nav_row("about", "help-about-symbolic", "About Cat VPN", false);
@@ -245,9 +249,6 @@ fn build_nav_row(
         None
     };
 
-    let row = gtk4::ListBoxRow::builder()
-        .name(tag)
-        .child(&hbox)
-        .build();
+    let row = gtk4::ListBoxRow::builder().name(tag).child(&hbox).build();
     (row, badge_opt)
 }

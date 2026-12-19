@@ -143,7 +143,10 @@ impl HelperService {
                             let _ = HelperService::auth_prompt_required(&iface_ctxt, json).await;
                         }
                     }
-                    BackendEvent::StatsUpdated { bytes_in, bytes_out } => {
+                    BackendEvent::StatsUpdated {
+                        bytes_in,
+                        bytes_out,
+                    } => {
                         let mut st = status_ref.lock().await;
                         st.bytes_in = bytes_in;
                         st.bytes_out = bytes_out;
@@ -245,7 +248,8 @@ impl HelperService {
         #[zbus(header)] hdr: Header<'_>,
         engine_id: String,
     ) -> zbus::fdo::Result<()> {
-        self.spawn_engine_task(conn, &hdr, engine_id, "install").await
+        self.spawn_engine_task(conn, &hdr, engine_id, "install")
+            .await
     }
 
     async fn repair_engine(
@@ -254,7 +258,8 @@ impl HelperService {
         #[zbus(header)] hdr: Header<'_>,
         engine_id: String,
     ) -> zbus::fdo::Result<()> {
-        self.spawn_engine_task(conn, &hdr, engine_id, "repair").await
+        self.spawn_engine_task(conn, &hdr, engine_id, "repair")
+            .await
     }
 
     async fn uninstall_engine(
@@ -286,8 +291,10 @@ impl HelperService {
     async fn web_auth_required(ctxt: &SignalContext<'_>, url: String) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    async fn auth_prompt_required(ctxt: &SignalContext<'_>, prompt_json: String)
-        -> zbus::Result<()>;
+    async fn auth_prompt_required(
+        ctxt: &SignalContext<'_>,
+        prompt_json: String,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn log_received(ctxt: &SignalContext<'_>, log_json: String) -> zbus::Result<()>;

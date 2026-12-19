@@ -1,12 +1,12 @@
 use crate::dbus_client::{HelperCommand, HelperEvent};
 use crate::desktop_theme::{detect_initial_theme_fast, DesktopTheme};
 use crate::global_menu::{GlobalMenuCommand, GlobalMenuHandle};
-use crate::secrets::{delete_secret, load_secret, store_secret, KIND_KEY_PASSPHRASE, KIND_PASSWORD};
+use crate::secrets::{
+    delete_secret, load_secret, store_secret, KIND_KEY_PASSPHRASE, KIND_PASSWORD,
+};
 use crate::tray::{CatTray, TrayCommand, TrayProfileItem};
 use crate::ui::auth_dialog::{present_auth_dialog, present_web_auth_dialog, ActiveAuthDialog};
-use crate::ui::logs_page::{
-    format_logs_for_export, format_utc_filename_timestamp, LogsPage,
-};
+use crate::ui::logs_page::{format_logs_for_export, format_utc_filename_timestamp, LogsPage};
 use crate::ui::main_page::{MainPage, MainPageCallbacks};
 use crate::ui::nav_drawer::{NavDrawer, NavDrawerCallbacks};
 use crate::ui::profile_form::build_profile_form_page;
@@ -380,14 +380,11 @@ impl MainController {
                 apply_map(win);
                 let win_weak = win.downgrade();
                 let apply_timer = Rc::clone(&apply_map);
-                glib::timeout_add_local_once(
-                    std::time::Duration::from_millis(150),
-                    move || {
-                        if let Some(w) = win_weak.upgrade() {
-                            apply_timer(&w);
-                        }
-                    },
-                );
+                glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                    if let Some(w) = win_weak.upgrade() {
+                        apply_timer(&w);
+                    }
+                });
             });
         }
 
@@ -523,8 +520,13 @@ impl MainController {
         self.logs_page.clear_buffer();
         // Release the native surface and renderer while the GTK widgets remain available.
         // Leave windows with active dialogs or editing pages realized so their state survives.
-        if matches!(self.nav_view.visible_page().and_then(|p| p.tag()).as_deref(), Some("main" | "logs"))
-            && self.active_auth_dialog.borrow().is_none()
+        if matches!(
+            self.nav_view
+                .visible_page()
+                .and_then(|p| p.tag())
+                .as_deref(),
+            Some("main" | "logs")
+        ) && self.active_auth_dialog.borrow().is_none()
             && self.active_web_auth_dialog.borrow().is_none()
             && self.window.is_realized()
         {
@@ -535,7 +537,12 @@ impl MainController {
 
     fn page_is_visible(&self, tag: &str) -> bool {
         self.window.is_visible()
-            && self.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some(tag)
+            && self
+                .nav_view
+                .visible_page()
+                .and_then(|p| p.tag())
+                .as_deref()
+                == Some(tag)
     }
 
     fn refresh_visible_page(&self) {
@@ -619,7 +626,8 @@ impl MainController {
 
     fn sync_uptime_timer(self: &Rc<Self>) {
         let mut st = self.state.borrow_mut();
-        let need_timer = st.status.state == ConnectionState::Connected && self.page_is_visible("main");
+        let need_timer =
+            st.status.state == ConnectionState::Connected && self.page_is_visible("main");
         if need_timer && st.uptime_timer.is_none() {
             let weak = Rc::downgrade(self);
             let id = glib::timeout_add_seconds_local(1, move || {
@@ -702,7 +710,8 @@ impl MainController {
                     let prev = st.last_notified_state;
                     let next = snapshot.state;
                     let state_changed = st.status.state != next;
-                    let tray_changed = state_changed || st.status.profile_name != snapshot.profile_name;
+                    let tray_changed =
+                        state_changed || st.status.profile_name != snapshot.profile_name;
                     let notify = st.settings.notifications && prev != next;
                     if notify {
                         st.last_notified_state = next;
@@ -711,7 +720,8 @@ impl MainController {
                     (notify, state_changed, tray_changed)
                 };
                 // Status and byte-count events must not destroy profile rows or open menus.
-                self.main_page.update_traffic(&snapshot, self.page_is_visible("main"));
+                self.main_page
+                    .update_traffic(&snapshot, self.page_is_visible("main"));
                 self.refresh_status();
                 if state_changed {
                     self.sync_uptime_timer();
@@ -723,10 +733,7 @@ impl MainController {
                 if should_notify {
                     match snapshot.state {
                         ConnectionState::Connected => {
-                            let name = snapshot
-                                .profile_name
-                                .as_deref()
-                                .unwrap_or("VPN");
+                            let name = snapshot.profile_name.as_deref().unwrap_or("VPN");
                             let body = match snapshot.vpn_ip.as_deref() {
                                 Some(ip) => format!("Connected to {name} ({ip})"),
                                 None => format!("Connected to {name}"),
@@ -949,7 +956,10 @@ impl MainController {
                 launcher.launch(Some(&self.window), gio::Cancellable::NONE, move |res| {
                     if let Err(e) = res {
                         warn!("GtkUriLauncher failed ({e}), falling back to xdg-open");
-                        if let Err(err) = std::process::Command::new("xdg-open").arg(&fallback).spawn() {
+                        if let Err(err) = std::process::Command::new("xdg-open")
+                            .arg(&fallback)
+                            .spawn()
+                        {
                             error!("xdg-open failed: {err}");
                         }
                     }
@@ -1321,7 +1331,13 @@ impl MainController {
         self.rt_handle.spawn(async move {
             match kind {
                 AuthPromptKind::UserPass => {
-                    store_secret(pid, KIND_PASSWORD, &format!("Cat VPN: {pname}"), &secret_owned).await;
+                    store_secret(
+                        pid,
+                        KIND_PASSWORD,
+                        &format!("Cat VPN: {pname}"),
+                        &secret_owned,
+                    )
+                    .await;
                 }
                 AuthPromptKind::PrivateKeyPassphrase => {
                     store_secret(
@@ -1394,7 +1410,9 @@ impl MainController {
             .application_name("Cat VPN")
             .application_icon("io.github.catvpn")
             .version(env!("CARGO_PKG_VERSION"))
-            .comments("Lightweight GTK4 + Libadwaita OpenVPN client with WEB_AUTH/SAML & OTP support.")
+            .comments(
+                "Lightweight GTK4 + Libadwaita OpenVPN client with WEB_AUTH/SAML & OTP support.",
+            )
             .license_type(gtk4::License::MitX11)
             .build();
         about.present(Some(&self.window));

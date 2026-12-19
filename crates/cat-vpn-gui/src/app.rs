@@ -157,7 +157,10 @@ fn load_css() {
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
 
-        if detect_desktop_env().to_ascii_lowercase().contains("cutefish") {
+        if detect_desktop_env()
+            .to_ascii_lowercase()
+            .contains("cutefish")
+        {
             // Cutefish uses a compositor-drawn titlebar with its own palette.
             let palette = gtk4::CssProvider::new();
             gtk4::style_context_add_provider_for_display(

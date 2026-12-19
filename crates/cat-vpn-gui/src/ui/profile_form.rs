@@ -24,7 +24,8 @@ pub fn build_profile_form_page(
     let is_imported = editing
         .as_ref()
         .is_some_and(|p| p.source == ProfileSource::ImportedOvpn);
-    let base_profile = editing.unwrap_or_else(|| VpnProfile::new_manual(String::new(), OpenVpnConfig::default()));
+    let base_profile =
+        editing.unwrap_or_else(|| VpnProfile::new_manual(String::new(), OpenVpnConfig::default()));
 
     let toolbar_view = adw::ToolbarView::new();
     let header = adw::HeaderBar::builder()
@@ -172,7 +173,8 @@ pub fn build_profile_form_page(
         .build();
 
     let ca_row = create_file_picker_row(window, "CA Certificate", ca_pem.clone(), &on_error);
-    let cert_row = create_file_picker_row(window, "Client Certificate", cert_pem.clone(), &on_error);
+    let cert_row =
+        create_file_picker_row(window, "Client Certificate", cert_pem.clone(), &on_error);
     let key_row = create_file_picker_row(window, "Client Private Key", key_pem.clone(), &on_error);
 
     let tls_mode_model = gtk4::StringList::new(&["None", "tls-auth", "tls-crypt"]);
@@ -479,10 +481,7 @@ fn create_file_picker_row(
                     let len = content.len();
                     *target_ref.borrow_mut() = Some(content);
                     if let Some(r) = row_ref.upgrade() {
-                        let name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("file");
+                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
                         r.set_subtitle(&format!("{name} ({len} bytes)"));
                     }
                 }

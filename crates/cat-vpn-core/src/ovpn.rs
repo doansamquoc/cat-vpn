@@ -191,7 +191,8 @@ pub fn parse_ovpn_summary(raw: &str) -> ParsedOvpnSummary {
                     if lower_var == "iv_sso" {
                         has_explicit_sso_hint = true;
                     }
-                    if lower_var == "client_cert" && tokens.get(2).map(|s| s.as_str()) == Some("0") {
+                    if lower_var == "client_cert" && tokens.get(2).map(|s| s.as_str()) == Some("0")
+                    {
                         has_client_cert_zero = true;
                     }
                 }
@@ -313,7 +314,8 @@ fn inline_external_files(raw: &str, base_dir: &Path) -> Result<String, OvpnError
                         output.push(raw_line.to_string());
                     } else {
                         let content = read_referenced_file(base_dir, file_ref)?;
-                        inlined_blocks.push(format!("<{directive}>\n{}\n</{directive}>", content.trim()));
+                        inlined_blocks
+                            .push(format!("<{directive}>\n{}\n</{directive}>", content.trim()));
                     }
                 } else {
                     output.push(raw_line.to_string());
@@ -380,13 +382,21 @@ pub fn generate_ovpn(cfg: &OpenVpnConfig) -> String {
         "auth-nocache".to_string(),
     ];
 
-    if cfg.is_aws_saml || cfg.auth_mode.needs_username_password() || cfg.auth_mode == AuthMode::WebAuthSaml {
+    if cfg.is_aws_saml
+        || cfg.auth_mode.needs_username_password()
+        || cfg.auth_mode == AuthMode::WebAuthSaml
+    {
         lines.push("auth-user-pass".to_string());
     }
     if cfg.is_aws_saml {
         lines.push("auth-federate".to_string());
     }
-    if let Some(ciphers) = cfg.data_ciphers.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ciphers) = cfg
+        .data_ciphers
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("data-ciphers {ciphers}"));
     }
 
@@ -403,25 +413,50 @@ pub fn generate_ovpn(cfg: &OpenVpnConfig) -> String {
         }
     }
 
-    if let Some(ca) = cfg.ca_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ca) = cfg
+        .ca_cert_pem
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("<ca>\n{ca}\n</ca>"));
     }
     if cfg.auth_mode.needs_client_cert() {
-        if let Some(cert) = cfg.client_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cert) = cfg
+            .client_cert_pem
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             lines.push(format!("<cert>\n{cert}\n</cert>"));
         }
-        if let Some(key) = cfg.client_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(key) = cfg
+            .client_key_pem
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             lines.push(format!("<key>\n{key}\n</key>"));
         }
     }
     match cfg.tls_key_mode {
         TlsKeyMode::TlsAuth => {
-            if let Some(tls) = cfg.tls_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(tls) = cfg
+                .tls_key_pem
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 lines.push(format!("<tls-auth>\n{tls}\n</tls-auth>"));
             }
         }
         TlsKeyMode::TlsCrypt => {
-            if let Some(tls) = cfg.tls_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(tls) = cfg
+                .tls_key_pem
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 lines.push(format!("<tls-crypt>\n{tls}\n</tls-crypt>"));
             }
         }
@@ -506,7 +541,9 @@ pub fn sanitize_for_helper(raw_ovpn: &str) -> SanitizedOvpn {
 pub fn validate_auth_url(raw: &str) -> Result<String, OvpnError> {
     let trimmed = raw.trim();
     if trimmed.chars().any(|c| c.is_control()) {
-        return Err(OvpnError::UnsafeAuthUrl("URL contains control characters".into()));
+        return Err(OvpnError::UnsafeAuthUrl(
+            "URL contains control characters".into(),
+        ));
     }
     let parsed = Url::parse(trimmed).map_err(|e| OvpnError::UnsafeAuthUrl(e.to_string()))?;
     match parsed.scheme() {
@@ -719,16 +756,22 @@ up should-not-be-stripped-inside-ca-block
         assert!(!sanitized.content.contains("register-dns"));
         assert!(!sanitized.content.contains("ncp-disable"));
         assert!(!sanitized.content.contains("auth-retry"));
-        assert!(sanitized.content.contains("<connection>\nremote 1.2.3.4 443 tcp\n</CONNECTION>"));
+        assert!(sanitized
+            .content
+            .contains("<connection>\nremote 1.2.3.4 443 tcp\n</CONNECTION>"));
         assert!(sanitized.content.contains("<CA>\nCERT\n</CA>"));
     }
 
     #[test]
     fn classifies_user_pass_vs_web_sso_and_blocks_ld_preload() {
         let userpass_raw = "client\nremote 1.2.3.4 1194\nauth-user-pass\n<ca>\nCA\n</ca>\n";
-        assert_eq!(parse_ovpn_summary(userpass_raw).auth_mode, AuthMode::UserPass);
+        assert_eq!(
+            parse_ovpn_summary(userpass_raw).auth_mode,
+            AuthMode::UserPass
+        );
 
-        let sso_raw = "client\nremote vpn.example.com 1194\nsetenv CLIENT_CERT 0\n<ca>\nCA\n</ca>\n";
+        let sso_raw =
+            "client\nremote vpn.example.com 1194\nsetenv CLIENT_CERT 0\n<ca>\nCA\n</ca>\n";
         assert_eq!(parse_ovpn_summary(sso_raw).auth_mode, AuthMode::WebAuthSaml);
 
         let env_raw = "client\nremote 1.2.3.4 1194\nsetenv LD_PRELOAD /tmp/evil.so\n";

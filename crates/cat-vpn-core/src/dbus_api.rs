@@ -32,10 +32,7 @@ impl ConnectionState {
     pub fn is_active(self) -> bool {
         matches!(
             self,
-            Self::Connecting
-                | Self::WaitingForBrowserAuth
-                | Self::Connected
-                | Self::Reconnecting
+            Self::Connecting | Self::WaitingForBrowserAuth | Self::Connected | Self::Reconnecting
         )
     }
 }

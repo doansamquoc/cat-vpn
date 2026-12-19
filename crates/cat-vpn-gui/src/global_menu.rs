@@ -142,7 +142,9 @@ impl GlobalMenuHandle {
     }
 }
 
-pub async fn start_global_menu(tx: async_channel::Sender<GlobalMenuCommand>) -> Option<GlobalMenuHandle> {
+pub async fn start_global_menu(
+    tx: async_channel::Sender<GlobalMenuCommand>,
+) -> Option<GlobalMenuHandle> {
     let snapshot = Arc::new(Mutex::new(MenuSnapshot {
         revision: 1,
         state: ConnectionState::Disconnected,
@@ -239,8 +241,7 @@ impl GlobalMenuServer {
         let root = build_menu_tree(st.state, &st.profiles);
         ids.into_iter()
             .filter_map(|id| {
-                find_node(&root, id)
-                    .map(|n| (id, filter_props(&n.props, &property_names)))
+                find_node(&root, id).map(|n| (id, filter_props(&n.props, &property_names)))
             })
             .collect()
     }

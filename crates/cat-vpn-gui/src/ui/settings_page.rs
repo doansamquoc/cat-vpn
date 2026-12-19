@@ -54,9 +54,7 @@ impl SettingsPage {
         let prefs_page = adw::PreferencesPage::new();
 
         // Appearance
-        let appearance_group = adw::PreferencesGroup::builder()
-            .title("Appearance")
-            .build();
+        let appearance_group = adw::PreferencesGroup::builder().title("Appearance").build();
         let theme_model = gtk4::StringList::new(&["Follow System", "Light", "Dark"]);
         let theme_row = adw::ComboRow::builder()
             .title("Color Scheme")
@@ -67,9 +65,7 @@ impl SettingsPage {
         prefs_page.add(&appearance_group);
 
         // Behavior
-        let behavior_group = adw::PreferencesGroup::builder()
-            .title("Behavior")
-            .build();
+        let behavior_group = adw::PreferencesGroup::builder().title("Behavior").build();
 
         let tray_row = adw::SwitchRow::builder()
             .title("Minimize to System Tray")

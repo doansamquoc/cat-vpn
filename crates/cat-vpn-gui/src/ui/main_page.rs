@@ -425,20 +425,27 @@ impl MainPage {
         }
     }
 
-    pub fn update_status(&self, snapshot: &StatusSnapshot, selected_profile: Option<&VpnProfile>, now_epoch: u64) {
+    pub fn update_status(
+        &self,
+        snapshot: &StatusSnapshot,
+        selected_profile: Option<&VpnProfile>,
+        now_epoch: u64,
+    ) {
         let selected_name = selected_profile.map(|profile| profile.name.as_str());
         let profile_name = if snapshot.state == ConnectionState::Disconnected {
             selected_name
         } else {
             snapshot.profile_name.as_deref().or(selected_name)
-        }.unwrap_or("No VPN Profile");
+        }
+        .unwrap_or("No VPN Profile");
         if self.profile_title.text() != profile_name {
             self.profile_title.set_text(profile_name);
             self.profile_title.set_tooltip_text(Some(profile_name));
         }
         let state_class = state_color_class(snapshot.state);
         if !self.status_title.has_css_class(state_class) {
-            self.status_title.set_css_classes(&["connection-status", state_class]);
+            self.status_title
+                .set_css_classes(&["connection-status", state_class]);
         }
         if self.status_title.text() != snapshot.state.display_title() {
             self.status_title.set_text(snapshot.state.display_title());
@@ -450,7 +457,9 @@ impl MainPage {
                 .as_deref()
                 .or(Some("Check connection logs for details")),
             ConnectionState::WaitingForBrowserAuth => Some("Complete sign-in in your browser…"),
-            ConnectionState::Disconnected if selected_profile.is_none() => Some("Select or import a VPN profile"),
+            ConnectionState::Disconnected if selected_profile.is_none() => {
+                Some("Select or import a VPN profile")
+            }
             _ => None,
         };
         self.status_detail.set_visible(detail.is_some());
@@ -459,8 +468,9 @@ impl MainPage {
             self.status_detail.set_tooltip_text(Some(detail));
         }
 
-        self.browser_auth_btn
-            .set_visible(snapshot.state == ConnectionState::WaitingForBrowserAuth && snapshot.auth_url.is_some());
+        self.browser_auth_btn.set_visible(
+            snapshot.state == ConnectionState::WaitingForBrowserAuth && snapshot.auth_url.is_some(),
+        );
 
         let show_metrics = snapshot.state == ConnectionState::Connected;
         self.metrics_box.set_visible(show_metrics);
@@ -491,7 +501,8 @@ impl MainPage {
                 self.primary_btn.set_label(label);
             }
             if !self.primary_btn.has_css_class("destructive-action") {
-                self.primary_btn.set_css_classes(&["destructive-action", "pill"]);
+                self.primary_btn
+                    .set_css_classes(&["destructive-action", "pill"]);
             }
             self.primary_btn.set_sensitive(true);
         } else {
@@ -499,7 +510,8 @@ impl MainPage {
                 self.primary_btn.set_label("Connect");
             }
             if !self.primary_btn.has_css_class("suggested-action") {
-                self.primary_btn.set_css_classes(&["suggested-action", "pill"]);
+                self.primary_btn
+                    .set_css_classes(&["suggested-action", "pill"]);
             }
             self.primary_btn.set_sensitive(selected_profile.is_some());
         }

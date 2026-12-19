@@ -1,5 +1,5 @@
 use cat_vpn_core::{
-    find_engine, builtin_engines, EngineInstallState, EngineProgressEvent, EngineStatusInfo,
+    builtin_engines, find_engine, EngineInstallState, EngineProgressEvent, EngineStatusInfo,
     PackageSource,
 };
 use std::path::Path;
@@ -81,8 +81,8 @@ pub async fn execute_engine_action(
     action: &str,
     tx: mpsc::UnboundedSender<EngineProgressEvent>,
 ) -> Result<(), String> {
-    let manifest = find_engine(engine_id)
-        .ok_or_else(|| format!("Unknown VPN engine '{engine_id}'"))?;
+    let manifest =
+        find_engine(engine_id).ok_or_else(|| format!("Unknown VPN engine '{engine_id}'"))?;
 
     let packages = match &manifest.source {
         PackageSource::Apt { packages, .. } => packages.clone(),
@@ -93,7 +93,14 @@ pub async fn execute_engine_action(
 
     let ok = match action {
         "install" => {
-            emit_progress(&tx, engine_id, action, "Updating APT package index...", false, true);
+            emit_progress(
+                &tx,
+                engine_id,
+                action,
+                "Updating APT package index...",
+                false,
+                true,
+            );
             let mut step_ok = run_cmd_stream("apt-get", &["update"], engine_id, action, &tx).await;
             if step_ok {
                 let mut args = vec!["install", "-y", "--no-install-recommends"];
@@ -113,11 +120,20 @@ pub async fn execute_engine_action(
             step_ok
         }
         "repair" => {
-            emit_progress(&tx, engine_id, action, "Configuring pending packages...", false, true);
-            let mut step_ok = run_cmd_stream("dpkg", &["--configure", "-a"], engine_id, action, &tx).await;
+            emit_progress(
+                &tx,
+                engine_id,
+                action,
+                "Configuring pending packages...",
+                false,
+                true,
+            );
+            let mut step_ok =
+                run_cmd_stream("dpkg", &["--configure", "-a"], engine_id, action, &tx).await;
             if step_ok {
-                step_ok = run_cmd_stream("apt-get", &["install", "-f", "-y"], engine_id, action, &tx)
-                    .await;
+                step_ok =
+                    run_cmd_stream("apt-get", &["install", "-f", "-y"], engine_id, action, &tx)
+                        .await;
             }
             if step_ok {
                 let mut args = vec!["install", "--reinstall", "-y"];
@@ -145,15 +161,25 @@ pub async fn execute_engine_action(
                 &tx,
                 engine_id,
                 action,
-                &format!("Removing {} and configuration files...", packages.join(", ")),
+                &format!(
+                    "Removing {} and configuration files...",
+                    packages.join(", ")
+                ),
                 false,
                 true,
             );
             let step_ok = run_cmd_stream("apt-get", &args, engine_id, action, &tx).await;
             if step_ok {
-                emit_progress(&tx, engine_id, action, "Cleaning up unused dependencies...", false, true);
-                let _ = run_cmd_stream("apt-get", &["autoremove", "-y"], engine_id, action, &tx)
-                    .await;
+                emit_progress(
+                    &tx,
+                    engine_id,
+                    action,
+                    "Cleaning up unused dependencies...",
+                    false,
+                    true,
+                );
+                let _ =
+                    run_cmd_stream("apt-get", &["autoremove", "-y"], engine_id, action, &tx).await;
                 let _ = std::fs::remove_dir_all("/run/cat-vpn");
             }
             step_ok
@@ -162,7 +188,10 @@ pub async fn execute_engine_action(
     };
 
     let final_msg = if ok {
-        format!("Engine '{}' {} completed successfully.", manifest.display_name, action)
+        format!(
+            "Engine '{}' {} completed successfully.",
+            manifest.display_name, action
+        )
     } else {
         format!("Engine '{}' {} failed.", manifest.display_name, action)
     };

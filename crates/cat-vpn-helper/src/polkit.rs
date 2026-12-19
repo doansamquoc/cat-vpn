@@ -13,9 +13,11 @@ pub async fn check_caller_authorized(conn: &Connection, sender: &str) -> zbus::f
 
     // If caller is running as root (uid 0), allow directly without roundtrip.
     let uid = dbus_proxy
-        .get_connection_unix_user(sender.try_into().map_err(|e| {
-            zbus::fdo::Error::InvalidArgs(format!("Invalid D-Bus sender: {e}"))
-        })?)
+        .get_connection_unix_user(
+            sender
+                .try_into()
+                .map_err(|e| zbus::fdo::Error::InvalidArgs(format!("Invalid D-Bus sender: {e}")))?,
+        )
         .await?;
     if uid == 0 {
         return Ok(());

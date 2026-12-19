@@ -25,8 +25,7 @@ thread_local! {
 pub fn build_fixed_motif_hints() -> [u32; 5] {
     let flags = MWM_HINTS_FUNCTIONS | MWM_HINTS_DECORATIONS;
     let functions = MWM_FUNC_MOVE | MWM_FUNC_MINIMIZE | MWM_FUNC_CLOSE;
-    let decorations =
-        MWM_DECOR_BORDER | MWM_DECOR_TITLE | MWM_DECOR_MENU | MWM_DECOR_MINIMIZE;
+    let decorations = MWM_DECOR_BORDER | MWM_DECOR_TITLE | MWM_DECOR_MENU | MWM_DECOR_MINIMIZE;
     [flags, functions, decorations, 0, 0]
 }
 
@@ -94,10 +93,7 @@ pub fn apply_fixed_non_maximizable_hints(
         *slot.borrow_mut() = None;
 
         let (conn, _) = x11rb::connect(None)?;
-        let motif_atom = conn
-            .intern_atom(false, b"_MOTIF_WM_HINTS")?
-            .reply()?
-            .atom;
+        let motif_atom = conn.intern_atom(false, b"_MOTIF_WM_HINTS")?.reply()?.atom;
         let changed = apply_with_conn(&conn, motif_atom, xid, width_px, height_px)?;
         *slot.borrow_mut() = Some((conn, motif_atom));
         Ok(changed)

@@ -3,7 +3,10 @@ use crate::backend::mgmt_protocol::{format_mgmt_arg, parse_mgmt_line, MgmtEvent}
 use crate::backend::{BackendError, BackendEvent, StartParams, VpnBackend};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use cat_vpn_core::{sanitize_for_helper, validate_auth_url, AuthPromptKind, AuthPromptRequest, ConnectionState, LogEntry};
+use cat_vpn_core::{
+    sanitize_for_helper, validate_auth_url, AuthPromptKind, AuthPromptRequest, ConnectionState,
+    LogEntry,
+};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,15 +25,10 @@ const AWS_SAML_CALLBACK_ADDR: &str = "127.0.0.1:35001";
 
 #[derive(Debug, Clone)]
 enum PendingPrompt {
-    UserPass {
-        kind: String,
-    },
+    UserPass { kind: String },
     PrivateKeyPassphrase,
     CrText,
-    Crv1Otp {
-        state_id: String,
-        username: String,
-    },
+    Crv1Otp { state_id: String, username: String },
 }
 
 struct SessionRuntime {
@@ -177,8 +175,16 @@ impl VpnBackend for OpenVpnBackend {
 
         match prompt {
             PendingPrompt::UserPass { kind } => {
-                let u_cmd = format!("username {} {}", format_mgmt_arg(&kind), format_mgmt_arg(&username));
-                let p_cmd = format!("password {} {}", format_mgmt_arg(&kind), format_mgmt_arg(&secret));
+                let u_cmd = format!(
+                    "username {} {}",
+                    format_mgmt_arg(&kind),
+                    format_mgmt_arg(&username)
+                );
+                let p_cmd = format!(
+                    "password {} {}",
+                    format_mgmt_arg(&kind),
+                    format_mgmt_arg(&secret)
+                );
                 session
                     .mgmt_cmd_tx
                     .send(u_cmd)
@@ -189,10 +195,7 @@ impl VpnBackend for OpenVpnBackend {
                     .map_err(|_| BackendError::Management("Management writer closed".into()))?;
             }
             PendingPrompt::PrivateKeyPassphrase => {
-                let p_cmd = format!(
-                    "password \"Private Key\" {}",
-                    format_mgmt_arg(&secret)
-                );
+                let p_cmd = format!("password \"Private Key\" {}", format_mgmt_arg(&secret));
                 session
                     .mgmt_cmd_tx
                     .send(p_cmd)
@@ -216,14 +219,8 @@ impl VpnBackend for OpenVpnBackend {
                     username
                 };
                 let cr_password = format!("CRV1::{state_id}::{secret}");
-                let u_cmd = format!(
-                    "username \"Auth\" {}",
-                    format_mgmt_arg(&final_user)
-                );
-                let p_cmd = format!(
-                    "password \"Auth\" {}",
-                    format_mgmt_arg(&cr_password)
-                );
+                let u_cmd = format!("username \"Auth\" {}", format_mgmt_arg(&final_user));
+                let p_cmd = format!("password \"Auth\" {}", format_mgmt_arg(&cr_password));
                 session
                     .mgmt_cmd_tx
                     .send(u_cmd)
@@ -671,10 +668,8 @@ async fn run_openvpn_session(
                 match rx.await {
                     Ok(Ok(saml_response)) => {
                         let sid = saml_state_id.take().unwrap_or_default();
-                        phase_override_creds = Some((
-                            "N/A".to_string(),
-                            format!("CRV1::{sid}::{saml_response}"),
-                        ));
+                        phase_override_creds =
+                            Some(("N/A".to_string(), format!("CRV1::{sid}::{saml_response}")));
                         let _ = events.send(BackendEvent::StateChanged {
                             state: ConnectionState::Connecting,
                             vpn_ip: None,

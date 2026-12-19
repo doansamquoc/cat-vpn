@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-deb:
     runs-on: ubuntu-24.04
@@ -26,6 +30,45 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
           persist-credentials: false
+
+      - name: Verify release tag matches Cargo.toml version
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          CARGO_VERSION=$(awk '
+            /^\[workspace\.package\]/ { in_sec=1; next }
+            /^\[/ { in_sec=0 }
+            in_sec && /^version[[:space:]]*=/ {
+              gsub(/^[^"]*"|".*$/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)
+          if [ -z "$CARGO_VERSION" ]; then
+            echo "::error::Failed to read [workspace.package] version from Cargo.toml."
+            exit 1
+          fi
+          EXPECTED_TAG="v${CARGO_VERSION}"
+          if [ "$RELEASE_TAG" != "$EXPECTED_TAG" ] && [ "$RELEASE_TAG" != "$CARGO_VERSION" ]; then
+            echo "::error::Release tag '$RELEASE_TAG' does not match Cargo.toml workspace version '$CARGO_VERSION' (expected '$EXPECTED_TAG' or '$CARGO_VERSION')."
+            exit 1
+          fi
+
+      - name: Validate packaging scripts and line endings
+        run: |
+          sh -n packaging/cat-vpn-dns-hook.sh packaging/deb/postinst packaging/deb/prerm
+          for f in \
+            packaging/cat-vpn-dns-hook.sh \
+            packaging/deb/postinst \
+            packaging/deb/prerm \
+            packaging/cat-vpn-helper.service \
+            packaging/io.github.catvpn.desktop; do
+            if grep -q $'\r' "$f"; then
+              echo "::error file=$f::CRLF line endings detected; Linux packaging files must use LF."
+              exit 1
+            fi
+          done
 
       - name: Install system dependencies
         run: |
@@ -41,22 +84,25 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Cargo registry and build
         uses: Swatinem/rust-cache@v2
 
       - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
+        uses: taiki-e/install-action@cargo-deb
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
       - name: Run unit & integration tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build release binaries
-        run: cargo build --workspace --release
+        run: cargo build --workspace --release --locked
 
       - name: Build .deb package
         run: |
@@ -64,12 +110,16 @@ jobs:
           cargo deb -p cat-vpn-gui --no-build -o dist/
           dpkg-deb -I dist/*.deb
           dpkg-deb -c dist/*.deb
+          (cd dist && sha256sum *.deb > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
 
       - name: Upload .deb artifact
         uses: actions/upload-artifact@v4
         with:
           name: cat-vpn-deb
-          path: dist/*.deb
+          path: |
+            dist/*.deb
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
   publish-release:
@@ -85,8 +135,8 @@ jobs:
           name: cat-vpn-deb
           path: dist/
 
-      - name: Attach .deb to GitHub Release
+      - name: Attach .deb and checksums to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" dist/*.deb --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$RELEASE_TAG" dist/*.deb dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

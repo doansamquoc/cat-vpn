@@ -13,11 +13,7 @@ pub struct LogsPage {
 }
 
 impl LogsPage {
-    pub fn new(
-        on_export: Rc<dyn Fn()>,
-        on_clear: Rc<dyn Fn()>,
-        on_copied: Rc<dyn Fn()>,
-    ) -> Self {
+    pub fn new(on_export: Rc<dyn Fn()>, on_clear: Rc<dyn Fn()>, on_copied: Rc<dyn Fn()>) -> Self {
         let toolbar_view = adw::ToolbarView::new();
         let header = adw::HeaderBar::builder()
             .show_start_title_buttons(false)
@@ -117,7 +113,9 @@ impl LogsPage {
         if let Some(evicted) = evicted {
             let chars = format_log_line(evicted).chars().count() + 1;
             let mut start = self.buffer.start_iter();
-            let mut end = self.buffer.iter_at_offset(chars.min(i32::MAX as usize) as i32);
+            let mut end = self
+                .buffer
+                .iter_at_offset(chars.min(i32::MAX as usize) as i32);
             self.buffer.delete(&mut start, &mut end);
         }
         let mut end = self.buffer.end_iter();

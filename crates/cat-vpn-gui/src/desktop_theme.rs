@@ -184,12 +184,12 @@ async fn query_xdg_portal_async(conn: &zbus::Connection) -> Option<PartialTheme>
         .await
         .ok()?;
 
-    let scheme = u32::try_from(&val).ok().or_else(|| {
-        match zbus::zvariant::Value::from(val) {
+    let scheme = u32::try_from(&val)
+        .ok()
+        .or_else(|| match zbus::zvariant::Value::from(val) {
             zbus::zvariant::Value::Value(inner) => u32::try_from(&*inner).ok(),
             other => u32::try_from(&other).ok(),
-        }
-    })?;
+        })?;
 
     match scheme {
         1 => Some(PartialTheme {

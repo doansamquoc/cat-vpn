@@ -32,7 +32,7 @@ x11rb.workspace = true
 name = "cat-vpn"
 maintainer = "Cat VPN Contributors <dev@cat-vpn.local>"
 copyright = "2026 Cat VPN Contributors"
-license-file = ["../../Cargo.toml", "0"]
+license-file = ["../../LICENSE", "0"]
 depends = "libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), librsvg2-common, polkitd | policykit-1, xdg-utils"
 recommends = "openvpn (>= 2.6)"
 section = "net"
