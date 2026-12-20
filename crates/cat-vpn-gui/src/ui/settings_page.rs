@@ -1,6 +1,7 @@
 use crate::desktop_theme::DesktopTheme;
 use cat_vpn_core::{
     AppSettings, EngineInstallState, EngineProgressEvent, EngineStatusInfo, ThemePreference,
+    TrayIconPreference,
 };
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -62,6 +63,14 @@ impl SettingsPage {
             .selected(initial.theme.to_index())
             .build();
         appearance_group.add(&theme_row);
+        let tray_icon_model = gtk4::StringList::new(&["Auto", "White", "Black"]);
+        let tray_icon_row = adw::ComboRow::builder()
+            .title("Tray Icon Appearance")
+            .subtitle("Choose a contrasting icon for your desktop panel")
+            .model(&tray_icon_model)
+            .selected(initial.tray_icon.to_index())
+            .build();
+        appearance_group.add(&tray_icon_row);
         prefs_page.add(&appearance_group);
 
         // Behavior
@@ -131,6 +140,15 @@ impl SettingsPage {
                 let pref = ThemePreference::from_index(row.selected());
                 let mut s = st.borrow_mut();
                 s.theme = pref;
+                cb(s.clone());
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            let cb = Rc::clone(&on_change);
+            tray_icon_row.connect_selected_notify(move |row| {
+                let mut s = st.borrow_mut();
+                s.tray_icon = TrayIconPreference::from_index(row.selected());
                 cb(s.clone());
             });
         }

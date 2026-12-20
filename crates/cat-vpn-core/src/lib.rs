@@ -20,5 +20,7 @@ pub use ovpn::{
 pub use profile::{
     now_epoch_secs, validate_profile, AppSettings, OpenVpnConfig, ProfileSource, VpnProfile,
 };
-pub use protocol::{AuthMode, ThemePreference, TlsKeyMode, TransportProto, VpnProtocol};
+pub use protocol::{
+    AuthMode, ThemePreference, TlsKeyMode, TransportProto, TrayIconPreference, VpnProtocol,
+};
 pub use store::{ProfileStore, StoreError};

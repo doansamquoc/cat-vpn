@@ -1,4 +1,6 @@
-use crate::protocol::{AuthMode, ThemePreference, TlsKeyMode, TransportProto, VpnProtocol};
+use crate::protocol::{
+    AuthMode, ThemePreference, TlsKeyMode, TransportProto, TrayIconPreference, VpnProtocol,
+};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -118,6 +120,8 @@ impl VpnProfile {
 pub struct AppSettings {
     #[serde(default)]
     pub theme: ThemePreference,
+    #[serde(default)]
+    pub tray_icon: TrayIconPreference,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
@@ -138,6 +142,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemePreference::System,
+            tray_icon: TrayIconPreference::Auto,
             minimize_to_tray: true,
             notifications: true,
             auto_connect_on_startup: false,

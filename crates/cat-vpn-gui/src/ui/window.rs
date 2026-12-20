@@ -483,12 +483,22 @@ impl MainController {
             let c = Rc::clone(&ctrl);
             glib::spawn_future_local(async move {
                 while let Ok(next_theme) = theme_rx.recv().await {
-                    let (pref, dt) = {
+                    let (pref, dt, tray_color_changed) = {
                         let mut st = c.state.borrow_mut();
+                        let tray_color_changed =
+                            st.desktop_theme.tray_appearance(st.settings.tray_icon)
+                                != next_theme.tray_appearance(st.settings.tray_icon);
                         st.desktop_theme = next_theme;
-                        (st.settings.theme, st.desktop_theme.clone())
+                        (
+                            st.settings.theme,
+                            st.desktop_theme.clone(),
+                            tray_color_changed,
+                        )
                     };
                     apply_theme(pref, Some(&dt));
+                    if tray_color_changed {
+                        c.sync_tray();
+                    }
                 }
             });
         }
@@ -589,6 +599,8 @@ impl MainController {
     fn sync_tray(&self) {
         let st = self.state.borrow();
         let state = st.status.state;
+        let (use_white_icon, use_symbolic_icon) =
+            st.desktop_theme.tray_appearance(st.settings.tray_icon);
         let active_name = st.status.profile_name.clone();
         let visible = self.window.is_visible();
         let selected_id = st.selected_profile_id;
@@ -609,6 +621,8 @@ impl MainController {
                 handle
                     .update(move |tray| {
                         tray.state = state;
+                        tray.use_white_icon = use_white_icon;
+                        tray.use_symbolic_icon = use_symbolic_icon;
                         tray.active_profile_name = active_name;
                         tray.profiles = items_tray;
                         tray.window_visible = visible;
@@ -1378,10 +1392,16 @@ impl MainController {
             current,
             Rc::new(move |new_settings| {
                 let mut st = c_save.state.borrow_mut();
+                let tray_color_changed = st.desktop_theme.tray_appearance(st.settings.tray_icon)
+                    != st.desktop_theme.tray_appearance(new_settings.tray_icon);
                 st.settings = new_settings;
                 apply_theme(st.settings.theme, Some(&st.desktop_theme));
                 if let Err(e) = st.store.save_settings(&st.settings) {
                     warn!("Failed to save settings: {e}");
+                }
+                drop(st);
+                if tray_color_changed {
+                    c_save.sync_tray();
                 }
             }),
             EngineActionCallbacks {

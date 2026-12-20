@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "cat-vpn-core"
-version = "0.1.0-beta.202612181418"
+version = "0.1.0-beta.202612191200"
 dependencies = [
  "dirs",
  "serde",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "cat-vpn-gui"
-version = "0.1.0-beta.202612181418"
+version = "0.1.0-beta.202612191200"
 dependencies = [
  "async-channel",
  "cat-vpn-core",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "cat-vpn-helper"
-version = "0.1.0-beta.202612181418"
+version = "0.1.0-beta.202612191200"
 dependencies = [
  "base64",
  "cat-vpn-core",

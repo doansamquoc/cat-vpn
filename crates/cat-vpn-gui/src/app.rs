@@ -1,5 +1,7 @@
 use crate::dbus_client::{run_dbus_bridge, HelperCommand, HelperEvent};
-use crate::desktop_theme::{detect_desktop_env, start_theme_watcher, DesktopTheme};
+use crate::desktop_theme::{
+    detect_desktop_env, detect_initial_theme_fast, start_theme_watcher, DesktopTheme,
+};
 use crate::global_menu::{start_global_menu, GlobalMenuCommand};
 use crate::tray::{spawn_tray, TrayCommand};
 use crate::ui::window::MainController;
@@ -32,7 +34,12 @@ pub fn run() -> gtk4::glib::ExitCode {
     rt_handle.spawn(run_dbus_bridge(helper_cmd_rx, helper_evt_tx));
     start_theme_watcher(&rt_handle, theme_tx);
 
-    let tray_handle = rt.block_on(spawn_tray(tray_cmd_tx));
+    let tray_preference = ProfileStore::new_default()
+        .and_then(|store| store.load_settings())
+        .unwrap_or_default()
+        .tray_icon;
+    let use_white_icon = detect_initial_theme_fast().tray_prefers_white(tray_preference);
+    let tray_handle = rt.block_on(spawn_tray(tray_cmd_tx, use_white_icon));
     let global_menu_handle = rt.block_on(start_global_menu(menu_cmd_tx));
     let has_dbus_global_menu = global_menu_handle.is_some();
 

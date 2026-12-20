@@ -16,6 +16,7 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 - VPN engine management with package installation, repair, and removal through system authorization.
 - System, light, and dark appearance options, with native window decoration and global menu integration on supported desktops.
 - Close-to-tray behavior, desktop notifications, startup connection, and login autostart options. UI updates are suspended when hidden to reduce background resource use.
+- Tray Icon Appearance offers Auto, White, and Black. Auto uses Plasma Style colors or supported GNOME AppIndicator symbolic icons when available, with the desktop color scheme as a fallback. Choose a fixed color for custom or translucent panels when needed.
 
 ## Supported VPN Engines
 
@@ -31,7 +32,7 @@ Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, 
 Install the generated `.deb` package using APT. Replace the example filename with the package you downloaded or built.
 
 ```sh
-sudo apt install ./dist/cat-vpn_0.1.0~beta.202612181418-1_amd64.deb
+sudo apt install ./dist/cat-vpn_0.1.0~beta.202612191200-1_amd64.deb
 ```
 
 Launch **Cat VPN** from your application menu, or run:

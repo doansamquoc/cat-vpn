@@ -253,12 +253,18 @@ mod tests {
 
         let settings = AppSettings {
             minimize_to_tray: false,
+            tray_icon: crate::protocol::TrayIconPreference::White,
             last_profile_id: Some(profile.id),
             ..Default::default()
         };
         store.save_settings(&settings).unwrap();
         let loaded = store.load_settings().unwrap();
         assert_eq!(loaded, settings);
+
+        let mut legacy = serde_json::to_value(&settings).unwrap();
+        legacy.as_object_mut().unwrap().remove("tray_icon");
+        let loaded: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.tray_icon, crate::protocol::TrayIconPreference::Auto);
 
         let _ = fs::remove_dir_all(root);
     }

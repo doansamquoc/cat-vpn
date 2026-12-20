@@ -23,11 +23,14 @@ pub struct TrayProfileItem {
 #[derive(Debug, Clone)]
 pub struct CatTray {
     pub state: ConnectionState,
+    pub use_white_icon: bool,
+    pub use_symbolic_icon: bool,
     pub active_profile_name: Option<String>,
     pub profiles: Vec<TrayProfileItem>,
     pub window_visible: bool,
     pub tx: async_channel::Sender<TrayCommand>,
-    icons: TrayIcons,
+    black_icons: TrayIcons,
+    white_icons: TrayIcons,
 }
 
 #[derive(Debug, Clone)]
@@ -38,7 +41,18 @@ struct TrayIcons {
 }
 
 impl TrayIcons {
-    fn new() -> Self {
+    fn new(use_white_icon: bool) -> Self {
+        if !use_white_icon {
+            return Self {
+                disconnected: load_pixmaps(include_bytes!("../../../assets/icons/tray-dark.svg")),
+                connecting: load_pixmaps(include_bytes!(
+                    "../../../assets/icons/tray-connecting-dark.svg"
+                )),
+                connected: load_pixmaps(include_bytes!(
+                    "../../../assets/icons/tray-connected-dark.svg"
+                )),
+            };
+        }
         Self {
             disconnected: load_pixmaps(include_bytes!("../../../assets/icons/tray.svg")),
             connecting: load_pixmaps(include_bytes!("../../../assets/icons/tray-connecting.svg")),
@@ -53,6 +67,16 @@ impl TrayIcons {
             | ConnectionState::WaitingForBrowserAuth
             | ConnectionState::Reconnecting => &self.connecting,
             ConnectionState::Disconnected | ConnectionState::Error => &self.disconnected,
+        }
+    }
+}
+
+impl CatTray {
+    fn current_icons(&self) -> &TrayIcons {
+        if self.use_white_icon {
+            &self.white_icons
+        } else {
+            &self.black_icons
         }
     }
 }
@@ -121,20 +145,27 @@ impl Tray for CatTray {
 
     fn icon_name(&self) -> String {
         // Prefer the transparent pixmap over icon-theme lookup and decoration.
-        if !self.icons.for_state(self.state).is_empty() {
+        if !self.use_symbolic_icon && !self.current_icons().for_state(self.state).is_empty() {
             return String::new();
         }
-        match self.state {
-            ConnectionState::Connected => "cat-vpn-tray-connected".into(),
+        let name = match self.state {
+            ConnectionState::Connected => "cat-vpn-tray-connected",
             ConnectionState::Connecting
             | ConnectionState::WaitingForBrowserAuth
-            | ConnectionState::Reconnecting => "cat-vpn-tray-connecting".into(),
-            ConnectionState::Disconnected | ConnectionState::Error => "cat-vpn-tray".into(),
+            | ConnectionState::Reconnecting => "cat-vpn-tray-connecting",
+            ConnectionState::Disconnected | ConnectionState::Error => "cat-vpn-tray",
+        };
+        if self.use_symbolic_icon {
+            format!("{name}-symbolic")
+        } else if self.use_white_icon {
+            name.into()
+        } else {
+            format!("{name}-dark")
         }
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        self.icons.for_state(self.state).to_vec()
+        self.current_icons().for_state(self.state).to_vec()
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -211,14 +242,20 @@ impl Tray for CatTray {
     }
 }
 
-pub async fn spawn_tray(tx: async_channel::Sender<TrayCommand>) -> Option<Handle<CatTray>> {
+pub async fn spawn_tray(
+    tx: async_channel::Sender<TrayCommand>,
+    use_white_icon: bool,
+) -> Option<Handle<CatTray>> {
     let tray = CatTray {
         state: ConnectionState::Disconnected,
+        use_white_icon,
+        use_symbolic_icon: false,
         active_profile_name: None,
         profiles: Vec::new(),
         window_visible: true,
         tx,
-        icons: TrayIcons::new(),
+        black_icons: TrayIcons::new(false),
+        white_icons: TrayIcons::new(true),
     };
     match tray.spawn().await {
         Ok(handle) => Some(handle),
@@ -235,21 +272,72 @@ mod tests {
 
     #[test]
     fn tray_pixmaps_preserve_transparent_background_and_state_colors() {
-        let icons = TrayIcons::new();
-        for state in [
-            ConnectionState::Disconnected,
-            ConnectionState::Connecting,
-            ConnectionState::Connected,
-        ] {
-            let pixmaps = icons.for_state(state);
-            assert_eq!(pixmaps.len(), 5);
-            for icon in pixmaps {
-                assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
-                assert_eq!(icon.data[0], 0, "background corner must be transparent");
-                assert!(icon.data.as_chunks::<4>().0.contains(&[255, 255, 255, 255]));
+        for use_white_icon in [false, true] {
+            let icons = TrayIcons::new(use_white_icon);
+            let body_color = if use_white_icon { 255 } else { 0 };
+            for state in [
+                ConnectionState::Disconnected,
+                ConnectionState::Connecting,
+                ConnectionState::Connected,
+            ] {
+                let pixmaps = icons.for_state(state);
+                assert_eq!(pixmaps.len(), 5);
+                for icon in pixmaps {
+                    assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+                    assert_eq!(icon.data[0], 0, "background corner must be transparent");
+                    assert!(icon
+                        .data
+                        .as_chunks::<4>()
+                        .0
+                        .contains(&[255, body_color, body_color, body_color]));
+                }
             }
+            assert_ne!(icons.connected[2].data, icons.connecting[2].data);
+            assert_ne!(icons.disconnected[2].data, icons.connected[2].data);
+            assert_eq!(
+                icons.for_state(ConnectionState::WaitingForBrowserAuth)[2].data,
+                icons.connecting[2].data
+            );
+            assert_eq!(
+                icons.for_state(ConnectionState::Reconnecting)[2].data,
+                icons.connecting[2].data
+            );
+            assert_eq!(
+                icons.for_state(ConnectionState::Error)[2].data,
+                icons.disconnected[2].data
+            );
         }
-        assert_ne!(icons.connected[2].data, icons.connecting[2].data);
-        assert_ne!(icons.disconnected[2].data, icons.connected[2].data);
+    }
+
+    #[test]
+    fn tray_switches_icon_theme_while_window_is_hidden() {
+        let (tx, _) = async_channel::unbounded();
+        let mut tray = CatTray {
+            state: ConnectionState::Connected,
+            use_white_icon: false,
+            use_symbolic_icon: false,
+            active_profile_name: None,
+            profiles: Vec::new(),
+            window_visible: false,
+            tx,
+            black_icons: TrayIcons::new(false),
+            white_icons: TrayIcons::new(true),
+        };
+        let light = tray.icon_pixmap();
+        assert!(tray.icon_name().is_empty());
+        tray.use_white_icon = true;
+        let dark = tray.icon_pixmap();
+        assert!(tray.icon_name().is_empty());
+        assert_ne!(light[2].data, dark[2].data);
+        assert_eq!(dark[2].data, tray.white_icons.connected[2].data);
+        tray.use_white_icon = false;
+        assert_eq!(tray.icon_pixmap()[2].data, light[2].data);
+        tray.use_symbolic_icon = true;
+        assert_eq!(tray.icon_name(), "cat-vpn-tray-connected-symbolic");
+        tray.state = ConnectionState::Connecting;
+        assert_eq!(tray.icon_name(), "cat-vpn-tray-connecting-symbolic");
+        tray.state = ConnectionState::Disconnected;
+        assert_eq!(tray.icon_name(), "cat-vpn-tray-symbolic");
+        assert_eq!(tray.icon_pixmap().len(), 5);
     }
 }
