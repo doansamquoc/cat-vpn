@@ -352,6 +352,7 @@ impl GlobalMenuServer {
 fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> MenuNode {
     let connect_label = match state {
         ConnectionState::Connected => "Disconnect",
+        ConnectionState::Disconnecting => "Disconnecting…",
         ConnectionState::Connecting
         | ConnectionState::WaitingForBrowserAuth
         | ConnectionState::Reconnecting => "Cancel Connection",
@@ -377,7 +378,7 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
         })
         .collect();
 
-    let mut file_import_props = base_item_props("Import .ovpn File…", true);
+    let mut file_import_props = base_item_props("Import VPN Profile…", true);
     file_import_props.insert("shortcut".into(), owned_shortcut(&["Control", "o"]));
 
     let mut file_add_props = base_item_props("Add Manually…", true);

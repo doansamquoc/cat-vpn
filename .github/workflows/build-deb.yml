@@ -1,4 +1,4 @@
-name: Build .deb Package
+name: Build Packages
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release tag to build and attach the package to (optional)
+        description: Existing release tag to build and attach the packages to (optional)
         required: false
         type: string
 
@@ -57,12 +57,18 @@ jobs:
 
       - name: Validate packaging scripts and line endings
         run: |
-          sh -n packaging/cat-vpn-dns-hook.sh packaging/deb/postinst packaging/deb/prerm
+          sh -n packaging/cat-vpn-dns-hook.sh packaging/deb/postinst packaging/deb/prerm packaging/arch/cat-vpn.install
           for f in \
             packaging/cat-vpn-dns-hook.sh \
             packaging/deb/postinst \
             packaging/deb/prerm \
+            packaging/rpm/cat-vpn.spec \
+            packaging/arch/PKGBUILD \
+            packaging/arch/cat-vpn.install \
+            packaging/docker/Dockerfile.fedora \
+            packaging/docker/Dockerfile.arch \
             packaging/cat-vpn-helper.service \
+            packaging/io.github.catvpn.Helper.service \
             packaging/io.github.catvpn.desktop; do
             if grep -q $'\r' "$f"; then
               echo "::error file=$f::CRLF line endings detected; Linux packaging files must use LF."
@@ -79,7 +85,8 @@ jobs:
             libgtk-4-dev \
             libadwaita-1-dev \
             librsvg2-common \
-            openvpn
+            openvpn \
+            wireguard-tools
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -110,33 +117,120 @@ jobs:
           cargo deb -p cat-vpn-gui --no-build -o dist/
           dpkg-deb -I dist/*.deb
           dpkg-deb -c dist/*.deb
-          (cd dist && sha256sum *.deb > SHA256SUMS.txt)
-          cat dist/SHA256SUMS.txt
 
       - name: Upload .deb artifact
         uses: actions/upload-artifact@v4
         with:
           name: cat-vpn-deb
-          path: |
-            dist/*.deb
-            dist/SHA256SUMS.txt
+          path: dist/*.deb
+          if-no-files-found: error
+
+  build-rpm:
+    runs-on: ubuntu-24.04
+    container: fedora:41
+    steps:
+      - name: Install Fedora build dependencies
+        run: |
+          dnf install -y \
+            git \
+            gcc \
+            pkgconf-pkg-config \
+            gtk4-devel \
+            libadwaita-devel \
+            librsvg2 \
+            rpm-build \
+            curl \
+            ca-certificates
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build .rpm package
+        run: |
+          CARGO_VERSION="$(awk '/^\[workspace\.package\]/{s=1;next}/^\[/{s=0}s&&/^version[[:space:]]*=/{gsub(/^[^"]*"|".*$/,"");print;exit}' Cargo.toml)"
+          RPM_VERSION="$(echo "$CARGO_VERSION" | sed 's/-/~/')"
+          cargo build --workspace --release --locked
+          mkdir -p dist rpm-out
+          rpmbuild -bb packaging/rpm/cat-vpn.spec \
+            --define "_sourcedir ${PWD}" \
+            --define "_rpmdir ${PWD}/rpm-out" \
+            --define "cat_vpn_version ${RPM_VERSION}" \
+            --define "cat_vpn_target_dir target/release"
+          find rpm-out -name '*.rpm' -exec cp {} dist/ \;
+          rpm -qp --info --requires --list dist/*.rpm
+
+      - name: Upload .rpm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-vpn-rpm
+          path: dist/*.rpm
+          if-no-files-found: error
+
+  build-arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            base-devel \
+            git \
+            rust \
+            pkgconf \
+            gtk4 \
+            libadwaita \
+            librsvg \
+            polkit \
+            xdg-utils
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+          persist-credentials: false
+
+      - name: Build Arch .pkg.tar.zst package
+        run: |
+          useradd -m builder || true
+          chown -R builder:builder "${PWD}"
+          mkdir -p dist
+          su - builder -c "cd '${PWD}/packaging/arch' && CARGO_VERSION=\"\$(awk '/^\\[workspace\\.package\\]/{s=1;next}/^\\[/{s=0}s&&/^version[[:space:]]*=/{gsub(/^[^\"]*\"|\".*\$/,\"\");print;exit}' '${PWD}/Cargo.toml')\" && PKGVER=\"\$(echo \"\$CARGO_VERSION\" | tr '-' '.')\" && sed -i \"s/^pkgver=.*/pkgver=\${PKGVER}/\" PKGBUILD && CAT_VPN_SRCROOT='${PWD}' makepkg --noconfirm"
+          cp packaging/arch/*.pkg.tar.zst dist/
+          pacman -Qp dist/*.pkg.tar.zst
+          tar -tf dist/*.pkg.tar.zst | head -n 40
+
+      - name: Upload Arch artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-vpn-arch
+          path: dist/*.pkg.tar.zst
           if-no-files-found: error
 
   publish-release:
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
-    needs: build-deb
+    needs: [build-deb, build-rpm, build-arch]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Download .deb artifact
+      - name: Download package artifacts
         uses: actions/download-artifact@v4
         with:
-          name: cat-vpn-deb
           path: dist/
+          merge-multiple: true
 
-      - name: Attach .deb and checksums to GitHub Release
+      - name: Generate combined checksums and upload to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" dist/*.deb dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          cd dist
+          sha256sum *.deb *.rpm *.pkg.tar.zst > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" *.deb *.rpm *.pkg.tar.zst SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

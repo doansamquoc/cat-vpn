@@ -5,7 +5,7 @@ After=network.target dbus.service
 [Service]
 Type=dbus
 BusName=io.github.catvpn.Helper
-ExecStart=/usr/libexec/cat-vpn-helper
+ExecStart=/usr/lib/cat-vpn/cat-vpn-helper
 RuntimeDirectory=cat-vpn
 RuntimeDirectoryMode=0700
 ProtectHome=yes

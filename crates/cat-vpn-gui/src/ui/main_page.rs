@@ -190,7 +190,7 @@ impl MainPage {
         let empty_status = adw::StatusPage::builder()
             .icon_name("network-vpn-symbolic")
             .title("No VPN Profiles")
-            .description("Import an .ovpn config or add one manually.")
+            .description("Import an .ovpn or .conf profile, or add one manually.")
             .vexpand(true)
             .margin_start(14)
             .margin_end(14)
@@ -204,7 +204,7 @@ impl MainPage {
             .halign(gtk4::Align::Center)
             .build();
         let empty_import_btn = gtk4::Button::builder()
-            .label("Import .ovpn")
+            .label("Import Profile")
             .css_classes(["suggested-action", "pill"])
             .build();
         let empty_add_btn = gtk4::Button::builder()
@@ -455,17 +455,27 @@ impl MainPage {
             ConnectionState::Error => snapshot
                 .error_message
                 .as_deref()
-                .or(Some("Check connection logs for details")),
-            ConnectionState::WaitingForBrowserAuth => Some("Complete sign-in in your browser…"),
+                .or(Some("Check connection logs for details"))
+                .map(String::from),
+            ConnectionState::Reconnecting if snapshot.reconnect_attempt > 0 => Some(format!(
+                "Reconnecting (attempt {})…",
+                snapshot.reconnect_attempt
+            )),
+            ConnectionState::Disconnecting => Some("Cleaning up tunnel and DNS…".into()),
+            ConnectionState::WaitingForBrowserAuth => {
+                Some("Complete sign-in in your browser…".into())
+            }
             ConnectionState::Disconnected if selected_profile.is_none() => {
-                Some("Select or import a VPN profile")
+                Some("Select or import a VPN profile".into())
             }
             _ => None,
         };
         self.status_detail.set_visible(detail.is_some());
-        if let Some(detail) = detail.filter(|detail| self.status_detail.text() != *detail) {
-            self.status_detail.set_text(detail);
-            self.status_detail.set_tooltip_text(Some(detail));
+        if let Some(ref detail) = detail {
+            if self.status_detail.text() != detail.as_str() {
+                self.status_detail.set_text(detail);
+                self.status_detail.set_tooltip_text(Some(detail));
+            }
         }
 
         self.browser_auth_btn.set_visible(
@@ -505,6 +515,7 @@ impl MainPage {
         if snapshot.state.is_active() {
             let label = match snapshot.state {
                 ConnectionState::Connected => "Disconnect",
+                ConnectionState::Disconnecting => "Disconnecting…",
                 _ => "Cancel",
             };
             if self.primary_btn.label().as_deref() != Some(label) {
@@ -514,7 +525,8 @@ impl MainPage {
                 self.primary_btn
                     .set_css_classes(&["destructive-action", "pill"]);
             }
-            self.primary_btn.set_sensitive(true);
+            self.primary_btn
+                .set_sensitive(snapshot.state != ConnectionState::Disconnecting);
         } else {
             if self.primary_btn.label().as_deref() != Some("Connect") {
                 self.primary_btn.set_label("Connect");
@@ -533,7 +545,8 @@ fn state_color_class(state: ConnectionState) -> &'static str {
         ConnectionState::Disconnected => "disconnected",
         ConnectionState::Connecting
         | ConnectionState::WaitingForBrowserAuth
-        | ConnectionState::Reconnecting => "connecting",
+        | ConnectionState::Reconnecting
+        | ConnectionState::Disconnecting => "connecting",
         ConnectionState::Connected => "connected",
         ConnectionState::Error => "error",
     }

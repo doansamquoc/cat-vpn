@@ -1,11 +1,15 @@
 use crate::backend::aws_saml::await_saml_callback;
 use crate::backend::mgmt_protocol::{format_mgmt_arg, parse_mgmt_line, MgmtEvent};
-use crate::backend::{BackendError, BackendEvent, StartParams, VpnBackend};
+use crate::backend::{
+    BackendError, BackendEvent, BoxFuture, DynVpnBackend, PersistedSessionState, SessionEndReason,
+    SessionEvent,
+};
+use crate::dns_manager::{ensure_run_dir, write_private_file, DnsManager};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use cat_vpn_core::{
-    sanitize_for_helper, validate_auth_url, AuthPromptKind, AuthPromptRequest, ConnectionState,
-    LogEntry,
+    sanitize_for_helper, validate_auth_url, AuthPromptKind, AuthPromptRequest, ConnectPayload,
+    ConnectRequest, ConnectionState, LogEntry, VpnProtocol,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -24,6 +28,16 @@ const DNS_HOOK_PATH: &str = "/usr/lib/cat-vpn/cat-vpn-dns-hook.sh";
 const AWS_SAML_CALLBACK_ADDR: &str = "127.0.0.1:35001";
 
 #[derive(Debug, Clone)]
+struct OpenVpnStartParams {
+    profile_id: String,
+    profile_name: String,
+    sso_skip_initial_auth: bool,
+    saved_username: Option<String>,
+    saved_password: Option<String>,
+    saved_key_passphrase: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 enum PendingPrompt {
     UserPass { kind: String },
     PrivateKeyPassphrase,
@@ -32,9 +46,11 @@ enum PendingPrompt {
 }
 
 struct SessionRuntime {
+    session_id: u64,
     cancel_tx: Option<oneshot::Sender<()>>,
     mgmt_cmd_tx: mpsc::UnboundedSender<String>,
     pending_prompts: Arc<Mutex<HashMap<String, PendingPrompt>>>,
+    waiting_browser_auth: Arc<AtomicBool>,
     task_handle: tokio::task::JoinHandle<()>,
 }
 
@@ -56,219 +72,317 @@ impl Default for OpenVpnBackend {
     }
 }
 
-impl VpnBackend for OpenVpnBackend {
-    async fn start(
-        &self,
-        params: StartParams,
-        events: mpsc::UnboundedSender<BackendEvent>,
-    ) -> Result<(), BackendError> {
-        self.stop().await?;
-
-        let sanitized = sanitize_for_helper(&params.raw_ovpn);
-        if sanitized.content.trim().is_empty() {
-            return Err(BackendError::InvalidConfig(
-                "Configuration is empty after sanitization".into(),
-            ));
-        }
-
-        let run_dir = ensure_run_dir()?;
-        let session_uuid = Uuid::new_v4();
-        let config_path = run_dir.join(format!("session-{session_uuid}.ovpn"));
-        let mgmt_sock_path = run_dir.join(format!("mgmt-{session_uuid}.sock"));
-
-        write_private_file(&config_path, &sanitized.content)?;
-
-        let (cancel_tx, cancel_rx) = oneshot::channel();
-        let (mgmt_cmd_tx, mgmt_cmd_rx) = mpsc::unbounded_channel();
-        let pending_prompts = Arc::new(Mutex::new(HashMap::new()));
-        let prompts_clone = Arc::clone(&pending_prompts);
-        let active_ref = Arc::clone(&self.active);
-
-        let _ = events.send(BackendEvent::StateChanged {
-            state: ConnectionState::Connecting,
-            vpn_ip: None,
-            error_message: None,
-        });
-
-        if !sanitized.stripped_directives.is_empty() {
-            let _ = events.send(BackendEvent::Log(LogEntry {
-                timestamp_secs: now_epoch_secs(),
-                level: "INFO".into(),
-                message: format!(
-                    "Sanitized directives: {}",
-                    sanitized.stripped_directives.join(", ")
-                ),
-            }));
-        }
-
-        let task_handle = tokio::spawn(async move {
-            tracing::info!(
-                profile_id = %params.profile_id,
-                profile_name = %params.profile_name,
-                "Starting OpenVPN session"
-            );
-            let outcome = run_openvpn_session(
-                params,
-                sanitized.is_aws_saml,
-                config_path.clone(),
-                mgmt_sock_path.clone(),
-                mgmt_cmd_rx,
-                prompts_clone,
-                events.clone(),
-                cancel_rx,
-            )
-            .await;
-
-            let _ = fs::remove_file(&config_path);
-            let _ = fs::remove_file(&mgmt_sock_path);
-
-            match outcome {
-                Ok(()) => {
-                    let _ = events.send(BackendEvent::StateChanged {
-                        state: ConnectionState::Disconnected,
-                        vpn_ip: None,
-                        error_message: None,
-                    });
-                }
-                Err(err) => {
-                    let _ = events.send(BackendEvent::StateChanged {
-                        state: ConnectionState::Error,
-                        vpn_ip: None,
-                        error_message: Some(err.to_string()),
-                    });
-                }
-            }
-
-            let mut guard = active_ref.lock().await;
-            *guard = None;
-        });
-
-        let mut guard = self.active.lock().await;
-        *guard = Some(SessionRuntime {
-            cancel_tx: Some(cancel_tx),
-            mgmt_cmd_tx,
-            pending_prompts,
-            task_handle,
-        });
-
-        Ok(())
+impl DynVpnBackend for OpenVpnBackend {
+    fn protocol(&self) -> VpnProtocol {
+        VpnProtocol::OpenVpn
     }
 
-    async fn submit_auth(
+    fn start(
+        &self,
+        session_id: u64,
+        request: ConnectRequest,
+        events: mpsc::UnboundedSender<SessionEvent>,
+        _dns: Arc<DnsManager>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        Box::pin(async move {
+            self.stop().await?;
+
+            let (raw_ovpn, sso_skip_initial_auth, saved_username) = match request.payload {
+                ConnectPayload::OpenVpn {
+                    raw_ovpn,
+                    sso_skip_initial_auth,
+                    saved_username,
+                } => (raw_ovpn, sso_skip_initial_auth, saved_username),
+                _ => {
+                    return Err(BackendError::UnsupportedProtocol(request.protocol));
+                }
+            };
+
+            let sanitized = sanitize_for_helper(&raw_ovpn);
+            if sanitized.content.trim().is_empty() {
+                return Err(BackendError::FatalConfig(
+                    "Configuration is empty after sanitization".into(),
+                ));
+            }
+
+            let params = OpenVpnStartParams {
+                profile_id: request.profile_id,
+                profile_name: request.profile_name,
+                sso_skip_initial_auth,
+                saved_username: saved_username.filter(|s| !s.trim().is_empty()),
+                saved_password: request
+                    .secrets
+                    .get("password")
+                    .cloned()
+                    .filter(|s| !s.is_empty()),
+                saved_key_passphrase: request
+                    .secrets
+                    .get("key_passphrase")
+                    .cloned()
+                    .filter(|s| !s.is_empty()),
+            };
+
+            let run_dir = ensure_run_dir();
+            let session_uuid = Uuid::new_v4();
+            let config_path = run_dir.join(format!("session-{session_uuid}.ovpn"));
+            let mgmt_sock_path = run_dir.join(format!("mgmt-{session_uuid}.sock"));
+
+            write_private_file(&config_path, &sanitized.content)?;
+
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+            let (mgmt_cmd_tx, mgmt_cmd_rx) = mpsc::unbounded_channel();
+            let pending_prompts = Arc::new(Mutex::new(HashMap::new()));
+            let waiting_browser_auth = Arc::new(AtomicBool::new(false));
+            let prompts_clone = Arc::clone(&pending_prompts);
+            let waiting_clone = Arc::clone(&waiting_browser_auth);
+            let active_ref = Arc::clone(&self.active);
+
+            let emit = move |event: BackendEvent| {
+                let _ = events.send(SessionEvent { session_id, event });
+            };
+
+            emit(BackendEvent::StateChanged {
+                state: ConnectionState::Connecting,
+                vpn_ip: None,
+                interface_name: None,
+                error_message: None,
+            });
+
+            if !sanitized.stripped_directives.is_empty() {
+                emit(BackendEvent::Log(LogEntry {
+                    timestamp_secs: now_epoch_secs(),
+                    level: "INFO".into(),
+                    message: format!(
+                        "Sanitized directives: {}",
+                        sanitized.stripped_directives.join(", ")
+                    ),
+                }));
+            }
+
+            let task_handle = tokio::spawn(async move {
+                tracing::info!(
+                    session_id,
+                    profile_id = %params.profile_id,
+                    profile_name = %params.profile_name,
+                    "Starting OpenVPN session"
+                );
+                let end_reason = run_openvpn_session(
+                    params,
+                    sanitized.is_aws_saml,
+                    config_path.clone(),
+                    mgmt_sock_path.clone(),
+                    mgmt_cmd_rx,
+                    prompts_clone,
+                    waiting_clone,
+                    emit.clone(),
+                    cancel_rx,
+                )
+                .await;
+
+                let _ = fs::remove_file(&config_path);
+                let _ = fs::remove_file(&mgmt_sock_path);
+
+                // Only clear `active` if this task still owns the current session slot.
+                {
+                    let mut guard = active_ref.lock().await;
+                    if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
+                        *guard = None;
+                    }
+                }
+
+                emit(BackendEvent::SessionEnded { reason: end_reason });
+            });
+
+            let mut guard = self.active.lock().await;
+            *guard = Some(SessionRuntime {
+                session_id,
+                cancel_tx: Some(cancel_tx),
+                mgmt_cmd_tx,
+                pending_prompts,
+                waiting_browser_auth,
+                task_handle,
+            });
+
+            Ok(())
+        })
+    }
+
+    fn submit_auth(
         &self,
         request_id: String,
         username: String,
         secret: String,
-    ) -> Result<(), BackendError> {
-        let guard = self.active.lock().await;
-        let session = guard.as_ref().ok_or_else(|| {
-            BackendError::Management("No active VPN connection waiting for authentication".into())
-        })?;
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        Box::pin(async move {
+            let guard = self.active.lock().await;
+            let session = guard.as_ref().ok_or_else(|| {
+                BackendError::Management(
+                    "No active VPN connection waiting for authentication".into(),
+                )
+            })?;
 
-        let prompt = {
-            let mut map = session.pending_prompts.lock().await;
-            map.remove(&request_id)
-        }
-        .ok_or_else(|| {
-            BackendError::Management(format!("Unknown or expired auth request '{request_id}'"))
-        })?;
+            let prompt = {
+                let mut map = session.pending_prompts.lock().await;
+                map.remove(&request_id)
+            }
+            .ok_or_else(|| {
+                BackendError::Management(format!("Unknown or expired auth request '{request_id}'"))
+            })?;
 
-        match prompt {
-            PendingPrompt::UserPass { kind } => {
-                let u_cmd = format!(
-                    "username {} {}",
-                    format_mgmt_arg(&kind),
-                    format_mgmt_arg(&username)
-                );
-                let p_cmd = format!(
-                    "password {} {}",
-                    format_mgmt_arg(&kind),
-                    format_mgmt_arg(&secret)
-                );
-                session
-                    .mgmt_cmd_tx
-                    .send(u_cmd)
-                    .map_err(|_| BackendError::Management("Management writer closed".into()))?;
-                session
-                    .mgmt_cmd_tx
-                    .send(p_cmd)
-                    .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+            match prompt {
+                PendingPrompt::UserPass { kind } => {
+                    let u_cmd = format!(
+                        "username {} {}",
+                        format_mgmt_arg(&kind),
+                        format_mgmt_arg(&username)
+                    );
+                    let p_cmd = format!(
+                        "password {} {}",
+                        format_mgmt_arg(&kind),
+                        format_mgmt_arg(&secret)
+                    );
+                    session
+                        .mgmt_cmd_tx
+                        .send(u_cmd)
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                    session
+                        .mgmt_cmd_tx
+                        .send(p_cmd)
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                }
+                PendingPrompt::PrivateKeyPassphrase => {
+                    let p_cmd = format!("password \"Private Key\" {}", format_mgmt_arg(&secret));
+                    session
+                        .mgmt_cmd_tx
+                        .send(p_cmd)
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                }
+                PendingPrompt::CrText => {
+                    let encoded = B64.encode(secret.as_bytes());
+                    let cmd = format!("cr-response {encoded}");
+                    session
+                        .mgmt_cmd_tx
+                        .send(cmd)
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                }
+                PendingPrompt::Crv1Otp {
+                    state_id,
+                    username: cr_user,
+                } => {
+                    let final_user = if username.trim().is_empty() {
+                        cr_user
+                    } else {
+                        username
+                    };
+                    let cr_password = format!("CRV1::{state_id}::{secret}");
+                    let u_cmd = format!("username \"Auth\" {}", format_mgmt_arg(&final_user));
+                    let p_cmd = format!("password \"Auth\" {}", format_mgmt_arg(&cr_password));
+                    session
+                        .mgmt_cmd_tx
+                        .send(u_cmd)
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                    session
+                        .mgmt_cmd_tx
+                        .send(p_cmd)
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                }
             }
-            PendingPrompt::PrivateKeyPassphrase => {
-                let p_cmd = format!("password \"Private Key\" {}", format_mgmt_arg(&secret));
-                session
-                    .mgmt_cmd_tx
-                    .send(p_cmd)
-                    .map_err(|_| BackendError::Management("Management writer closed".into()))?;
-            }
-            PendingPrompt::CrText => {
-                let encoded = B64.encode(secret.as_bytes());
-                let cmd = format!("cr-response {encoded}");
-                session
-                    .mgmt_cmd_tx
-                    .send(cmd)
-                    .map_err(|_| BackendError::Management("Management writer closed".into()))?;
-            }
-            PendingPrompt::Crv1Otp {
-                state_id,
-                username: cr_user,
-            } => {
-                let final_user = if username.trim().is_empty() {
-                    cr_user
-                } else {
-                    username
-                };
-                let cr_password = format!("CRV1::{state_id}::{secret}");
-                let u_cmd = format!("username \"Auth\" {}", format_mgmt_arg(&final_user));
-                let p_cmd = format!("password \"Auth\" {}", format_mgmt_arg(&cr_password));
-                session
-                    .mgmt_cmd_tx
-                    .send(u_cmd)
-                    .map_err(|_| BackendError::Management("Management writer closed".into()))?;
-                session
-                    .mgmt_cmd_tx
-                    .send(p_cmd)
-                    .map_err(|_| BackendError::Management("Management writer closed".into()))?;
-            }
-        }
 
-        Ok(())
+            Ok(())
+        })
     }
 
-    async fn stop(&self) -> Result<(), BackendError> {
-        let existing = {
-            let mut guard = self.active.lock().await;
-            guard.take()
-        };
-        if let Some(mut session) = existing {
-            let _ = session.mgmt_cmd_tx.send("signal SIGTERM".to_string());
-            if let Some(tx) = session.cancel_tx.take() {
-                let _ = tx.send(());
+    fn on_network_change(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+        Box::pin(async move {
+            let guard = self.active.lock().await;
+            if let Some(session) = guard.as_ref() {
+                if !session.waiting_browser_auth.load(Ordering::Relaxed) {
+                    let _ = session.mgmt_cmd_tx.send("signal SIGUSR1".to_string());
+                }
             }
-            let _ = tokio::time::timeout(Duration::from_secs(5), session.task_handle).await;
-        }
-        Ok(())
+            Ok(())
+        })
+    }
+
+    fn on_system_resume(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+        self.on_network_change()
+    }
+
+    fn stop(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+        Box::pin(async move {
+            let existing = {
+                let mut guard = self.active.lock().await;
+                guard.take()
+            };
+            if let Some(mut session) = existing {
+                let _ = session.mgmt_cmd_tx.send("signal SIGTERM".to_string());
+                if let Some(tx) = session.cancel_tx.take() {
+                    let _ = tx.send(());
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(5), session.task_handle).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn cleanup_orphan(
+        &self,
+        state: &PersistedSessionState,
+        _dns: Arc<DnsManager>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let pid = state.pid;
+        Box::pin(async move {
+            if let Some(p) = pid {
+                kill_orphan_openvpn_pid(p).await;
+            }
+            let run_dir = ensure_run_dir();
+            if let Ok(entries) = fs::read_dir(&run_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if (name.starts_with("session-") && name.ends_with(".ovpn"))
+                        || (name.starts_with("mgmt-") && name.ends_with(".sock"))
+                    {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_openvpn_session(
-    params: StartParams,
+async fn run_openvpn_session<F>(
+    params: OpenVpnStartParams,
     is_aws_saml: bool,
     config_path: PathBuf,
     mgmt_sock_path: PathBuf,
     mut mgmt_cmd_rx: mpsc::UnboundedReceiver<String>,
     pending_prompts: Arc<Mutex<HashMap<String, PendingPrompt>>>,
-    events: mpsc::UnboundedSender<BackendEvent>,
+    waiting_browser_auth: Arc<AtomicBool>,
+    emit: F,
     mut cancel_rx: oneshot::Receiver<()>,
-) -> Result<(), BackendError> {
+) -> SessionEndReason
+where
+    F: Fn(BackendEvent) + Send + Sync + Clone + 'static,
+{
     let mut phase_override_creds: Option<(String, String)> = None;
     let mut saml_rx_pending: Option<oneshot::Receiver<Result<String, BackendError>>> = None;
+    let mut saml_cancel_tx: Option<oneshot::Sender<()>> = None;
     let mut saml_state_id: Option<String> = None;
 
     loop {
         let _ = fs::remove_file(&mgmt_sock_path);
-        let mut child = spawn_openvpn(&config_path, &mgmt_sock_path)?;
+        let mut child = match spawn_openvpn(&config_path, &mgmt_sock_path) {
+            Ok(c) => c,
+            Err(e) => return SessionEndReason::FatalError(e.to_string()),
+        };
+
+        emit(BackendEvent::ProcessStarted {
+            pid: child.id(),
+            interface_name: None,
+        });
+
         let recent_output: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(30)));
         let mgmt_attached = Arc::new(AtomicBool::new(false));
@@ -278,7 +392,7 @@ async fn run_openvpn_session(
             output_tasks.push(spawn_output_reader(
                 stdout,
                 "INFO",
-                events.clone(),
+                emit.clone(),
                 Arc::clone(&recent_output),
                 Arc::clone(&mgmt_attached),
             ));
@@ -287,7 +401,7 @@ async fn run_openvpn_session(
             output_tasks.push(spawn_output_reader(
                 stderr,
                 "WARN",
-                events.clone(),
+                emit.clone(),
                 Arc::clone(&recent_output),
                 Arc::clone(&mgmt_attached),
             ));
@@ -300,7 +414,10 @@ async fn run_openvpn_session(
                 for h in output_tasks {
                     h.abort();
                 }
-                return Err(e);
+                if let Some(tx) = saml_cancel_tx.take() {
+                    let _ = tx.send(());
+                }
+                return SessionEndReason::UnexpectedExit(e.to_string());
             }
         };
 
@@ -308,9 +425,16 @@ async fn run_openvpn_session(
         let mut lines = BufReader::new(reader).lines();
 
         mgmt_attached.store(true, Ordering::Relaxed);
-        writer
+        if let Err(e) = writer
             .write_all(b"state on\nlog on\nbytecount 2\necho on\nhold release\n")
-            .await?;
+            .await
+        {
+            terminate_child(&mut child).await;
+            for h in output_tasks {
+                h.abort();
+            }
+            return SessionEndReason::UnexpectedExit(format!("Management handshake failed: {e}"));
+        }
 
         let mut tried_saved_userpass = false;
         let mut tried_sso_skip = false;
@@ -321,11 +445,15 @@ async fn run_openvpn_session(
         let mut ever_connected_or_pending = false;
         let mut need_phase2_reconnect = false;
         let mut user_cancelled = false;
+        let mut fatal_reason: Option<SessionEndReason> = None;
 
         loop {
             tokio::select! {
                 _ = &mut cancel_rx => {
                     user_cancelled = true;
+                    if let Some(tx) = saml_cancel_tx.take() {
+                        let _ = tx.send(());
+                    }
                     let _ = writer.write_all(b"signal SIGTERM\n").await;
                     break;
                 }
@@ -345,6 +473,8 @@ async fn run_openvpn_session(
                     }
                 } => {
                     saml_rx_pending = None;
+                    saml_cancel_tx = None;
+                    waiting_browser_auth.store(false, Ordering::Relaxed);
                     match saml_res {
                         Ok(Ok(saml_response)) => {
                             let sid = saml_state_id.take().unwrap_or_default();
@@ -354,20 +484,25 @@ async fn run_openvpn_session(
                             ));
                             need_phase2_reconnect = true;
                             let _ = writer.write_all(b"signal SIGTERM\n").await;
-                            let _ = events.send(BackendEvent::StateChanged {
+                            emit(BackendEvent::StateChanged {
                                 state: ConnectionState::Connecting,
                                 vpn_ip: None,
+                                interface_name: None,
                                 error_message: None,
                             });
                             break;
                         }
                         Ok(Err(e)) => {
-                            terminate_child(&mut child).await;
-                            return Err(e);
+                            fatal_reason = Some(SessionEndReason::AuthFailed(e.to_string()));
+                            let _ = writer.write_all(b"signal SIGTERM\n").await;
+                            break;
                         }
                         Err(_) => {
-                            terminate_child(&mut child).await;
-                            return Err(BackendError::Saml("SAML callback channel closed".into()));
+                            fatal_reason = Some(SessionEndReason::AuthFailed(
+                                "SAML callback channel closed".into(),
+                            ));
+                            let _ = writer.write_all(b"signal SIGTERM\n").await;
+                            break;
                         }
                     }
                 }
@@ -385,6 +520,7 @@ async fn run_openvpn_session(
                                             "GET_CONFIG" | "ASSIGN_IP" | "ADD_ROUTES" | "CONNECTED"
                                         ) {
                                             pending_prompts.lock().await.clear();
+                                            waiting_browser_auth.store(false, Ordering::Relaxed);
                                         }
                                         if raw_state == "CONNECTED" {
                                             auth_failed_once = false;
@@ -400,17 +536,14 @@ async fn run_openvpn_session(
                                             consecutive_resets = consecutive_resets.saturating_add(1);
                                             if consecutive_resets >= 5 {
                                                 let msg = "Connection reset repeatedly by server after TLS verify — verify credentials, auth mode, or server configuration.".to_string();
-                                                let _ = events.send(BackendEvent::Log(LogEntry {
+                                                emit(BackendEvent::Log(LogEntry {
                                                     timestamp_secs: now_epoch_secs(),
                                                     level: "ERR".into(),
                                                     message: msg.clone(),
                                                 }));
+                                                fatal_reason = Some(SessionEndReason::AuthFailed(msg));
                                                 let _ = writer.write_all(b"signal SIGTERM\n").await;
-                                                terminate_child(&mut child).await;
-                                                for h in output_tasks {
-                                                    h.abort();
-                                                }
-                                                return Err(BackendError::Management(msg));
+                                                break;
                                             }
                                         }
                                         if raw_state != "EXITING" {
@@ -419,29 +552,36 @@ async fn run_openvpn_session(
                                             } else {
                                                 None
                                             };
-                                            let _ = events.send(BackendEvent::StateChanged {
+                                            emit(BackendEvent::StateChanged {
                                                 state: mapped,
                                                 vpn_ip: local_ip,
+                                                interface_name: None,
                                                 error_message: err_msg,
                                             });
                                         }
                                     }
                                     MgmtEvent::ByteCount { bytes_in, bytes_out } => {
-                                        let _ = events.send(BackendEvent::StatsUpdated { bytes_in, bytes_out });
+                                        emit(BackendEvent::StatsUpdated {
+                                            bytes_in,
+                                            bytes_out,
+                                            last_handshake_epoch: None,
+                                        });
                                     }
                                     MgmtEvent::WebAuthUrl(raw_url) => {
                                         match validate_auth_url(&raw_url) {
                                             Ok(safe_url) => {
                                                 pending_prompts.lock().await.clear();
-                                                let _ = events.send(BackendEvent::StateChanged {
+                                                waiting_browser_auth.store(true, Ordering::Relaxed);
+                                                emit(BackendEvent::StateChanged {
                                                     state: ConnectionState::WaitingForBrowserAuth,
                                                     vpn_ip: None,
+                                                    interface_name: None,
                                                     error_message: None,
                                                 });
-                                                let _ = events.send(BackendEvent::WebAuthRequired { url: safe_url });
+                                                emit(BackendEvent::WebAuthRequired { url: safe_url });
                                             }
                                             Err(e) => {
-                                                let _ = events.send(BackendEvent::Log(LogEntry {
+                                                emit(BackendEvent::Log(LogEntry {
                                                     timestamp_secs: now_epoch_secs(),
                                                     level: "WARN".into(),
                                                     message: format!("Blocked unsafe auth URL: {e}"),
@@ -455,7 +595,7 @@ async fn run_openvpn_session(
                                             req_id.clone(),
                                             PendingPrompt::CrText,
                                         );
-                                        let _ = events.send(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                        emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
                                             request_id: req_id,
                                             kind: AuthPromptKind::OtpChallenge,
                                             prompt,
@@ -471,21 +611,28 @@ async fn run_openvpn_session(
                                             && challenge_text.starts_with("http")
                                         {
                                             if let Ok(safe_url) = validate_auth_url(&challenge_text) {
+                                                // Cancel any previous SAML callback before starting a new one.
+                                                if let Some(prev_tx) = saml_cancel_tx.take() {
+                                                    let _ = prev_tx.send(());
+                                                }
                                                 saml_state_id = Some(state_id);
                                                 let (saml_done_tx, saml_done_rx) = oneshot::channel();
-                                                let (_cb_cancel_tx, cb_cancel_rx) = oneshot::channel();
+                                                let (cb_cancel_tx, cb_cancel_rx) = oneshot::channel();
                                                 tokio::spawn(async move {
                                                     let res = await_saml_callback(AWS_SAML_CALLBACK_ADDR, cb_cancel_rx).await;
                                                     let _ = saml_done_tx.send(res);
                                                 });
+                                                saml_cancel_tx = Some(cb_cancel_tx);
                                                 saml_rx_pending = Some(saml_done_rx);
+                                                waiting_browser_auth.store(true, Ordering::Relaxed);
 
-                                                let _ = events.send(BackendEvent::StateChanged {
+                                                emit(BackendEvent::StateChanged {
                                                     state: ConnectionState::WaitingForBrowserAuth,
                                                     vpn_ip: None,
+                                                    interface_name: None,
                                                     error_message: None,
                                                 });
-                                                let _ = events.send(BackendEvent::WebAuthRequired { url: safe_url });
+                                                emit(BackendEvent::WebAuthRequired { url: safe_url });
                                             }
                                         } else {
                                             let req_id = Uuid::new_v4().to_string();
@@ -496,7 +643,7 @@ async fn run_openvpn_session(
                                                     username: username.clone(),
                                                 },
                                             );
-                                            let _ = events.send(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                            emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
                                                 request_id: req_id,
                                                 kind: AuthPromptKind::OtpChallenge,
                                                 prompt: if challenge_text.is_empty() {
@@ -513,7 +660,7 @@ async fn run_openvpn_session(
                                         }
                                     }
                                     MgmtEvent::PasswordVerificationFailed { kind, reason } => {
-                                        let _ = events.send(BackendEvent::Log(LogEntry {
+                                        emit(BackendEvent::Log(LogEntry {
                                             timestamp_secs: now_epoch_secs(),
                                             level: "WARN".into(),
                                             message: format!("Authentication failed ({kind}): {reason}"),
@@ -536,7 +683,7 @@ async fn run_openvpn_session(
                                             }
                                             let req_id = Uuid::new_v4().to_string();
                                             pending_prompts.lock().await.insert(req_id.clone(), PendingPrompt::PrivateKeyPassphrase);
-                                            let _ = events.send(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                            emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
                                                 request_id: req_id,
                                                 kind: AuthPromptKind::PrivateKeyPassphrase,
                                                 prompt: if key_failed_once {
@@ -598,7 +745,7 @@ async fn run_openvpn_session(
                                                 req_id.clone(),
                                                 PendingPrompt::UserPass { kind },
                                             );
-                                            let _ = events.send(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                            emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
                                                 request_id: req_id,
                                                 kind: AuthPromptKind::UserPass,
                                                 prompt: "Enter VPN credentials".into(),
@@ -614,7 +761,7 @@ async fn run_openvpn_session(
                                                 req_id.clone(),
                                                 PendingPrompt::UserPass { kind },
                                             );
-                                            let _ = events.send(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                            emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
                                                 request_id: req_id,
                                                 kind: AuthPromptKind::UserPass,
                                                 prompt: "Authentication failed. Re-enter credentials:".into(),
@@ -627,20 +774,21 @@ async fn run_openvpn_session(
                                         }
                                     }
                                     MgmtEvent::Log { timestamp_secs, level, message } => {
-                                        let _ = events.send(BackendEvent::Log(LogEntry {
+                                        emit(BackendEvent::Log(LogEntry {
                                             timestamp_secs,
                                             level,
                                             message,
                                         }));
                                     }
                                     MgmtEvent::FatalError(msg) => {
-                                        let _ = events.send(BackendEvent::Log(LogEntry {
+                                        emit(BackendEvent::Log(LogEntry {
                                             timestamp_secs: now_epoch_secs(),
                                             level: "ERR".into(),
                                             message: msg.clone(),
                                         }));
-                                        terminate_child(&mut child).await;
-                                        return Err(BackendError::Management(msg));
+                                        fatal_reason = Some(SessionEndReason::FatalError(msg));
+                                        let _ = writer.write_all(b"signal SIGTERM\n").await;
+                                        break;
                                     }
                                 }
                             }
@@ -651,39 +799,74 @@ async fn run_openvpn_session(
             }
         }
 
-        terminate_child(&mut child).await;
+        let exit_status = terminate_child(&mut child).await;
         for h in output_tasks {
             h.abort();
         }
 
         if user_cancelled {
-            return Ok(());
+            if let Some(tx) = saml_cancel_tx.take() {
+                let _ = tx.send(());
+            }
+            waiting_browser_auth.store(false, Ordering::Relaxed);
+            return SessionEndReason::UserStopped;
+        }
+        if let Some(reason) = fatal_reason {
+            if let Some(tx) = saml_cancel_tx.take() {
+                let _ = tx.send(());
+            }
+            waiting_browser_auth.store(false, Ordering::Relaxed);
+            return reason;
         }
         if need_phase2_reconnect {
             continue;
         }
-        if saml_rx_pending.is_some() {
-            // OpenVPN exited after AUTH_FAILED,CRV1:R:...; wait for browser SAML POST before Phase 2.
-            if let Some(rx) = saml_rx_pending.take() {
-                match rx.await {
-                    Ok(Ok(saml_response)) => {
-                        let sid = saml_state_id.take().unwrap_or_default();
-                        phase_override_creds =
-                            Some(("N/A".to_string(), format!("CRV1::{sid}::{saml_response}")));
-                        let _ = events.send(BackendEvent::StateChanged {
-                            state: ConnectionState::Connecting,
-                            vpn_ip: None,
-                            error_message: None,
-                        });
-                        continue;
+        if let Some(rx) = saml_rx_pending.take() {
+            // OpenVPN exited after AUTH_FAILED,CRV1:R:...; wait for browser SAML POST or cancel.
+            tokio::select! {
+                _ = &mut cancel_rx => {
+                    if let Some(tx) = saml_cancel_tx.take() {
+                        let _ = tx.send(());
                     }
-                    Ok(Err(e)) => return Err(e),
-                    Err(_) => return Err(BackendError::Saml("SAML callback cancelled".into())),
+                    waiting_browser_auth.store(false, Ordering::Relaxed);
+                    return SessionEndReason::UserStopped;
+                }
+                saml_res = rx => {
+                    saml_cancel_tx = None;
+                    waiting_browser_auth.store(false, Ordering::Relaxed);
+                    match saml_res {
+                        Ok(Ok(saml_response)) => {
+                            let sid = saml_state_id.take().unwrap_or_default();
+                            phase_override_creds =
+                                Some(("N/A".to_string(), format!("CRV1::{sid}::{saml_response}")));
+                            emit(BackendEvent::StateChanged {
+                                state: ConnectionState::Connecting,
+                                vpn_ip: None,
+                                interface_name: None,
+                                error_message: None,
+                            });
+                            continue;
+                        }
+                        Ok(Err(e)) => return SessionEndReason::AuthFailed(e.to_string()),
+                        Err(_) => {
+                            return SessionEndReason::AuthFailed("SAML callback cancelled".into());
+                        }
+                    }
                 }
             }
         }
 
-        return Ok(());
+        // Unexpected exit: let SessionManager decide whether to auto-reconnect or display error.
+        let detail = recent_output.lock().await.back().cloned();
+        let msg = match (exit_status, detail) {
+            (Some(status), Some(last_line)) => {
+                format!("OpenVPN exited unexpectedly ({status}): {last_line}")
+            }
+            (Some(status), None) => format!("OpenVPN exited unexpectedly ({status})"),
+            (None, Some(last_line)) => format!("OpenVPN disconnected unexpectedly: {last_line}"),
+            (None, None) => "OpenVPN process terminated unexpectedly".to_string(),
+        };
+        return SessionEndReason::UnexpectedExit(msg);
     }
 }
 
@@ -696,13 +879,17 @@ fn resolve_openvpn_binary() -> &'static str {
     "openvpn"
 }
 
-fn spawn_output_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+fn spawn_output_reader<R, F>(
     reader: R,
     default_level: &'static str,
-    events: mpsc::UnboundedSender<BackendEvent>,
+    emit: F,
     recent_output: Arc<Mutex<VecDeque<String>>>,
     mgmt_attached: Arc<AtomicBool>,
-) -> tokio::task::JoinHandle<()> {
+) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    F: Fn(BackendEvent) + Send + Sync + 'static,
+{
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -727,7 +914,7 @@ fn spawn_output_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
                 } else {
                     default_level
                 };
-                let _ = events.send(BackendEvent::Log(LogEntry {
+                emit(BackendEvent::Log(LogEntry {
                     timestamp_secs: now_epoch_secs(),
                     level: level.into(),
                     message: trimmed.to_string(),
@@ -771,10 +958,11 @@ fn spawn_openvpn(config_path: &Path, mgmt_sock_path: &Path) -> Result<Child, Bac
 
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     cmd.spawn()
-        .map_err(|e| BackendError::SpawnFailed(format!("Failed to launch {bin}: {e}")))
+        .map_err(|e| BackendError::Transient(format!("Failed to launch {bin}: {e}")))
 }
 
 async fn connect_mgmt_socket(
@@ -784,7 +972,6 @@ async fn connect_mgmt_socket(
 ) -> Result<UnixStream, BackendError> {
     for _ in 0..200 {
         if let Ok(Some(status)) = child.try_wait() {
-            // Give stdout/stderr readers a moment to flush remaining lines.
             tokio::time::sleep(Duration::from_millis(200)).await;
             let buf = recent_output.lock().await;
             let detail = buf
@@ -803,7 +990,7 @@ async fn connect_mgmt_socket(
                 Some(d) => format!("openvpn exited ({status}): {d}"),
                 None => format!("openvpn exited prematurely with status {status}"),
             };
-            return Err(BackendError::SpawnFailed(msg));
+            return Err(BackendError::Transient(msg));
         }
         if sock_path.exists() {
             if let Ok(stream) = UnixStream::connect(sock_path).await {
@@ -817,47 +1004,43 @@ async fn connect_mgmt_socket(
     ))
 }
 
-async fn terminate_child(child: &mut Child) {
-    if let Ok(Some(_)) = child.try_wait() {
+async fn terminate_child(child: &mut Child) -> Option<std::process::ExitStatus> {
+    if let Ok(Some(status)) = child.try_wait() {
+        return Some(status);
+    }
+    match tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        _ => {
+            let _ = child.kill().await;
+            child.wait().await.ok()
+        }
+    }
+}
+
+async fn kill_orphan_openvpn_pid(pid: u32) {
+    let cmdline_path = format!("/proc/{pid}/cmdline");
+    let Ok(bytes) = fs::read(&cmdline_path) else {
+        return;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if !text.contains("openvpn") {
         return;
     }
-    if tokio::time::timeout(Duration::from_secs(3), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+    let pid_str = pid.to_string();
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid_str])
+        .status()
+        .await;
+    for _ in 0..10 {
+        if !Path::new(&cmdline_path).exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
-}
-
-fn ensure_run_dir() -> Result<PathBuf, BackendError> {
-    let primary = PathBuf::from("/run/cat-vpn");
-    if create_private_dir(&primary).is_ok() {
-        return Ok(primary);
-    }
-    let fallback = std::env::temp_dir().join("cat-vpn-run");
-    create_private_dir(&fallback)?;
-    Ok(fallback)
-}
-
-fn create_private_dir(path: &Path) -> Result<(), std::io::Error> {
-    fs::create_dir_all(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-fn write_private_file(path: &Path, content: &str) -> Result<(), std::io::Error> {
-    fs::write(path, content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    let _ = Command::new("kill")
+        .args(["-KILL", &pid_str])
+        .status()
+        .await;
 }
 
 fn now_epoch_secs() -> u64 {

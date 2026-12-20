@@ -1,0 +1,29 @@
+FROM fedora:41
+
+RUN dnf install -y \
+    gcc \
+    pkgconf-pkg-config \
+    gtk4-devel \
+    libadwaita-devel \
+    librsvg2 \
+    rpm-build \
+    curl \
+    ca-certificates \
+    && dnf clean all
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /src
+COPY . .
+
+RUN CARGO_VERSION="$(awk '/^\[workspace\.package\]/{s=1;next}/^\[/{s=0}s&&/^version[[:space:]]*=/{gsub(/^[^"]*"|".*$/,"");print;exit}' Cargo.toml)" \
+    && RPM_VERSION="$(echo "$CARGO_VERSION" | sed 's/-/~/')" \
+    && cargo test --workspace --locked \
+    && cargo build --workspace --release --locked \
+    && mkdir -p /out \
+    && rpmbuild -bb packaging/rpm/cat-vpn.spec \
+        --define "_sourcedir /src" \
+        --define "_rpmdir /out" \
+        --define "cat_vpn_version ${RPM_VERSION}" \
+        --define "cat_vpn_target_dir target/release"

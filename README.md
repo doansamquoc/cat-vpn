@@ -23,16 +23,28 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 | Engine | Status |
 | --- | --- |
 | OpenVPN 2.6+ | Supported |
-| WireGuard | Planned backend integration |
+| WireGuard | Supported (built-in routing, DNS, and handshake watchdog) |
 
 ## Installation
 
-Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, system D-Bus, and PolicyKit. The Debian package is built on Ubuntu 24.04 and requires the OpenVPN engine for OpenVPN connections. A desktop Secret Service provider enables optional password and key passphrase storage.
+Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, system D-Bus, and PolicyKit. A desktop Secret Service provider enables optional password, key passphrase, and WireGuard key storage. Engine management automatically detects `apt` (Debian/Ubuntu), `dnf5`/`dnf` (Fedora), and `pacman` (Arch Linux).
 
-Install the generated `.deb` package using APT. Replace the example filename with the package you downloaded or built.
+### Ubuntu / Debian
 
 ```sh
 sudo apt install ./dist/cat-vpn_0.1.0~beta.202612191200-1_amd64.deb
+```
+
+### Fedora
+
+```sh
+sudo dnf install ./dist/cat-vpn-0.1.0~beta.202612191200-1.*.rpm
+```
+
+### Arch Linux
+
+```sh
+sudo pacman -U ./dist/cat-vpn-0.1.0.beta.202612191200-1-x86_64.pkg.tar.zst
 ```
 
 Launch **Cat VPN** from your application menu, or run:

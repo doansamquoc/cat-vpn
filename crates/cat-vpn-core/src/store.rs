@@ -1,6 +1,7 @@
 use crate::ovpn::{generate_ovpn, parse_ovpn_summary};
-use crate::profile::{now_epoch_secs, AppSettings, ProfileSource, VpnProfile};
+use crate::profile::{now_epoch_secs, AppSettings, ProfileSource, ProtocolConfig, VpnProfile};
 use crate::protocol::AuthMode;
+use crate::wireguard::generate_wg_conf;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -106,17 +107,29 @@ impl ProfileStore {
     /// Re-parses legacy imported `.ovpn` profiles whose `auth_mode` defaulted to `WebAuthSaml`
     /// under older parser rules, unless the user explicitly chose the auth mode in Edit Profile.
     fn reconcile_legacy_auth_mode(&self, profile: &mut VpnProfile) {
-        if profile.source == ProfileSource::ImportedOvpn
-            && !profile.openvpn.auth_mode_user_set
-            && profile.openvpn.auth_mode == AuthMode::WebAuthSaml
-        {
-            if let Some(raw) = profile.openvpn.raw_ovpn.as_deref() {
-                let summary = parse_ovpn_summary(raw);
-                if summary.auth_mode != AuthMode::WebAuthSaml {
-                    profile.openvpn.auth_mode = summary.auth_mode;
-                    let _ = self.save_profile(profile);
+        if profile.source != ProfileSource::ImportedFile {
+            return;
+        }
+        let changed = match &mut profile.config {
+            ProtocolConfig::OpenVpn(ovpn)
+                if !ovpn.auth_mode_user_set && ovpn.auth_mode == AuthMode::WebAuthSaml =>
+            {
+                if let Some(raw) = ovpn.raw_ovpn.as_deref() {
+                    let summary = parse_ovpn_summary(raw);
+                    if summary.auth_mode != AuthMode::WebAuthSaml {
+                        ovpn.auth_mode = summary.auth_mode;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
                 }
             }
+            _ => false,
+        };
+        if changed {
+            let _ = self.save_profile(profile);
         }
     }
 
@@ -127,8 +140,17 @@ impl ProfileStore {
         let json = serde_json::to_string_pretty(profile)?;
         write_private_file(&dir.join("profile.json"), &json)?;
 
-        let ovpn = self.effective_ovpn(profile);
-        write_private_file(&dir.join("config.ovpn"), &ovpn)?;
+        match &profile.config {
+            ProtocolConfig::OpenVpn(_) => {
+                let ovpn = self.effective_ovpn(profile);
+                write_private_file(&dir.join("config.ovpn"), &ovpn)?;
+            }
+            ProtocolConfig::WireGuard(wg) => {
+                // Omit private keys from disk config; secrets are stored in desktop keyring.
+                let conf = generate_wg_conf(wg, None, None);
+                write_private_file(&dir.join("config.conf"), &conf)?;
+            }
+        }
         Ok(())
     }
 
@@ -153,14 +175,17 @@ impl ProfileStore {
     }
 
     pub fn effective_ovpn(&self, profile: &VpnProfile) -> String {
-        if profile.source == ProfileSource::ImportedOvpn {
-            if let Some(ref raw) = profile.openvpn.raw_ovpn {
+        let Some(ovpn) = profile.openvpn() else {
+            return String::new();
+        };
+        if profile.source == ProfileSource::ImportedFile {
+            if let Some(ref raw) = ovpn.raw_ovpn {
                 if !raw.trim().is_empty() {
                     return raw.clone();
                 }
             }
         }
-        generate_ovpn(&profile.openvpn)
+        generate_ovpn(ovpn)
     }
 
     pub fn load_settings(&self) -> Result<AppSettings, StoreError> {
@@ -203,7 +228,11 @@ fn write_private_file(path: &Path, content: &str) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::OpenVpnConfig;
+    use crate::profile::{ConnectionPolicy, OpenVpnConfig};
+    use crate::protocol::VpnProtocol;
+    use crate::wireguard::WireGuardConfig;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_store() -> (ProfileStore, PathBuf) {
@@ -263,8 +292,42 @@ mod tests {
 
         let mut legacy = serde_json::to_value(&settings).unwrap();
         legacy.as_object_mut().unwrap().remove("tray_icon");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("default_auto_reconnect");
         let loaded: AppSettings = serde_json::from_value(legacy).unwrap();
         assert_eq!(loaded.tray_icon, crate::protocol::TrayIconPreference::Auto);
+        assert!(loaded.default_auto_reconnect);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wireguard_profile_round_trip_writes_conf() {
+        let (store, root) = temp_store();
+        let wg_profile = VpnProfile::new_manual_config(
+            "Home WG".into(),
+            ProtocolConfig::WireGuard(WireGuardConfig {
+                addresses: vec!["10.66.66.2/32".into()],
+                dns_servers: vec!["1.1.1.1".into()],
+                peer_public_key: B64.encode([3_u8; 32]),
+                endpoint: "wg.home.local:51820".into(),
+                ..Default::default()
+            }),
+        );
+        store.save_profile(&wg_profile).unwrap();
+
+        let conf_path = store.profile_dir(wg_profile.id).join("config.conf");
+        assert!(conf_path.exists());
+        let conf = fs::read_to_string(conf_path).unwrap();
+        assert!(conf.contains("[Interface]"));
+        assert!(conf.contains("10.66.66.2/32"));
+        assert!(!conf.contains("PrivateKey"));
+
+        let loaded = store.get_profile(wg_profile.id).unwrap();
+        assert_eq!(loaded.protocol, VpnProtocol::WireGuard);
+        assert_eq!(loaded.wireguard().unwrap().endpoint, "wg.home.local:51820");
 
         let _ = fs::remove_dir_all(root);
     }
@@ -277,16 +340,17 @@ mod tests {
         let legacy_profile = VpnProfile {
             id: Uuid::new_v4(),
             name: "Legacy UserPass".into(),
-            protocol: crate::protocol::VpnProtocol::OpenVpn,
-            source: ProfileSource::ImportedOvpn,
-            openvpn: OpenVpnConfig {
+            protocol: VpnProtocol::OpenVpn,
+            source: ProfileSource::ImportedFile,
+            config: ProtocolConfig::OpenVpn(OpenVpnConfig {
                 remote_host: "1.2.3.4".into(),
                 remote_port: 1194,
                 auth_mode: AuthMode::WebAuthSaml,
                 auth_mode_user_set: false,
                 raw_ovpn: Some(raw_ovpn.into()),
                 ..Default::default()
-            },
+            }),
+            policy: ConnectionPolicy::default(),
             created_at: 1,
             updated_at: 1,
         };
@@ -295,26 +359,33 @@ mod tests {
         let explicit_profile = VpnProfile {
             id: Uuid::new_v4(),
             name: "Explicit WebAuth".into(),
-            protocol: crate::protocol::VpnProtocol::OpenVpn,
-            source: ProfileSource::ImportedOvpn,
-            openvpn: OpenVpnConfig {
+            protocol: VpnProtocol::OpenVpn,
+            source: ProfileSource::ImportedFile,
+            config: ProtocolConfig::OpenVpn(OpenVpnConfig {
                 remote_host: "1.2.3.4".into(),
                 remote_port: 1194,
                 auth_mode: AuthMode::WebAuthSaml,
                 auth_mode_user_set: true,
                 raw_ovpn: Some(raw_ovpn.into()),
                 ..Default::default()
-            },
+            }),
+            policy: ConnectionPolicy::default(),
             created_at: 1,
             updated_at: 1,
         };
         store.save_profile(&explicit_profile).unwrap();
 
         let loaded_legacy = store.get_profile(legacy_profile.id).unwrap();
-        assert_eq!(loaded_legacy.openvpn.auth_mode, AuthMode::UserPass);
+        assert_eq!(
+            loaded_legacy.openvpn().unwrap().auth_mode,
+            AuthMode::UserPass
+        );
 
         let loaded_explicit = store.get_profile(explicit_profile.id).unwrap();
-        assert_eq!(loaded_explicit.openvpn.auth_mode, AuthMode::WebAuthSaml);
+        assert_eq!(
+            loaded_explicit.openvpn().unwrap().auth_mode,
+            AuthMode::WebAuthSaml
+        );
 
         let listed = store.list_profiles().unwrap();
         assert_eq!(listed.len(), 2);

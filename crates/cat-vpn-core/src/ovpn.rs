@@ -1,4 +1,6 @@
-use crate::profile::{now_epoch_secs, OpenVpnConfig, ProfileSource, VpnProfile};
+use crate::profile::{
+    now_epoch_secs, ConnectionPolicy, OpenVpnConfig, ProfileSource, ProtocolConfig, VpnProfile,
+};
 use crate::protocol::{AuthMode, TlsKeyMode, TransportProto, VpnProtocol};
 use std::collections::HashSet;
 use std::fs;
@@ -258,8 +260,8 @@ pub fn import_ovpn_file(path: &Path) -> Result<(VpnProfile, String), OvpnError> 
         id: Uuid::new_v4(),
         name: default_name,
         protocol: VpnProtocol::OpenVpn,
-        source: ProfileSource::ImportedOvpn,
-        openvpn: OpenVpnConfig {
+        source: ProfileSource::ImportedFile,
+        config: ProtocolConfig::OpenVpn(OpenVpnConfig {
             remote_host: summary.remote_host,
             remote_port: summary.remote_port,
             transport: summary.transport,
@@ -267,7 +269,8 @@ pub fn import_ovpn_file(path: &Path) -> Result<(VpnProfile, String), OvpnError> 
             is_aws_saml: summary.is_aws_saml,
             raw_ovpn: Some(inlined.clone()),
             ..Default::default()
-        },
+        }),
+        policy: ConnectionPolicy::default(),
         created_at: now,
         updated_at: now,
     };
@@ -671,8 +674,9 @@ ABC
 
         let (profile, inlined) = import_ovpn_file(&ovpn_path).unwrap();
         assert_eq!(profile.name, "office");
-        assert_eq!(profile.openvpn.remote_host, "vpn.example.com");
-        assert_eq!(profile.openvpn.transport, TransportProto::Tcp);
+        let ovpn = profile.openvpn().unwrap();
+        assert_eq!(ovpn.remote_host, "vpn.example.com");
+        assert_eq!(ovpn.transport, TransportProto::Tcp);
         assert!(inlined.contains("<ca>\nCA-DATA\n</ca>"));
         assert!(inlined.contains("key-direction 1"));
         assert!(inlined.contains("<tls-auth>\nTA-DATA\n</tls-auth>"));

@@ -1,34 +1,55 @@
 pub mod aws_saml;
 pub mod mgmt_protocol;
 pub mod openvpn;
+pub mod wireguard;
 
-use cat_vpn_core::{AuthPromptRequest, ConnectionState, LogEntry};
+use crate::dns_manager::DnsManager;
+use cat_vpn_core::{AuthPromptRequest, ConnectRequest, ConnectionState, LogEntry, VpnProtocol};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::mpsc;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Debug, Error)]
 pub enum BackendError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("Invalid OpenVPN configuration: {0}")]
-    InvalidConfig(String),
-    #[error("OpenVPN failed to start: {0}")]
-    SpawnFailed(String),
+    #[error("Invalid configuration: {0}")]
+    FatalConfig(String),
+    #[allow(dead_code)]
+    #[error("Authentication rejected: {0}")]
+    AuthRejected(String),
+    #[error("Connection error: {0}")]
+    Transient(String),
     #[error("Management socket error: {0}")]
     Management(String),
     #[error("SAML authentication error: {0}")]
     Saml(String),
+    #[error("Unsupported VPN protocol: {0}")]
+    UnsupportedProtocol(VpnProtocol),
 }
 
-#[derive(Debug, Clone)]
-pub struct StartParams {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEndReason {
+    UserStopped,
+    UnexpectedExit(String),
+    FatalError(String),
+    AuthFailed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedSessionState {
+    pub session_id: u64,
+    pub protocol: VpnProtocol,
     pub profile_id: String,
-    pub profile_name: String,
-    pub sso_skip_initial_auth: bool,
-    pub raw_ovpn: String,
-    pub saved_username: Option<String>,
-    pub saved_password: Option<String>,
-    pub saved_key_passphrase: Option<String>,
+    pub pid: Option<u32>,
+    pub interface_name: Option<String>,
+    pub started_at: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +57,7 @@ pub enum BackendEvent {
     StateChanged {
         state: ConnectionState,
         vpn_ip: Option<String>,
+        interface_name: Option<String>,
         error_message: Option<String>,
     },
     WebAuthRequired {
@@ -45,23 +67,82 @@ pub enum BackendEvent {
     StatsUpdated {
         bytes_in: u64,
         bytes_out: u64,
+        last_handshake_epoch: Option<u64>,
+    },
+    ProcessStarted {
+        pid: Option<u32>,
+        interface_name: Option<String>,
     },
     Log(LogEntry),
+    SessionEnded {
+        reason: SessionEndReason,
+    },
 }
 
-pub trait VpnBackend: Send + Sync {
+#[derive(Debug, Clone)]
+pub struct SessionEvent {
+    pub session_id: u64,
+    pub event: BackendEvent,
+}
+
+pub trait DynVpnBackend: Send + Sync {
+    fn protocol(&self) -> VpnProtocol;
+
     fn start(
         &self,
-        params: StartParams,
-        events: mpsc::UnboundedSender<BackendEvent>,
-    ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send;
+        session_id: u64,
+        request: ConnectRequest,
+        events: mpsc::UnboundedSender<SessionEvent>,
+        dns: Arc<DnsManager>,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
 
     fn submit_auth(
         &self,
         request_id: String,
         username: String,
         secret: String,
-    ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send;
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
 
-    fn stop(&self) -> impl std::future::Future<Output = Result<(), BackendError>> + Send;
+    fn on_network_change(&self) -> BoxFuture<'_, Result<(), BackendError>>;
+
+    fn on_system_resume(&self) -> BoxFuture<'_, Result<(), BackendError>>;
+
+    fn stop(&self) -> BoxFuture<'_, Result<(), BackendError>>;
+
+    fn cleanup_orphan(
+        &self,
+        state: &PersistedSessionState,
+        dns: Arc<DnsManager>,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+}
+
+pub struct BackendRegistry {
+    backends: HashMap<VpnProtocol, Arc<dyn DynVpnBackend>>,
+}
+
+impl BackendRegistry {
+    pub fn new() -> Self {
+        Self {
+            backends: HashMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, backend: Arc<dyn DynVpnBackend>) {
+        self.backends.insert(backend.protocol(), backend);
+    }
+
+    pub fn get(&self, proto: VpnProtocol) -> Option<Arc<dyn DynVpnBackend>> {
+        self.backends.get(&proto).cloned()
+    }
+
+    #[allow(dead_code)]
+    pub fn all(&self) -> Vec<Arc<dyn DynVpnBackend>> {
+        self.backends.values().cloned().collect()
+    }
+}
+
+impl Default for BackendRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }

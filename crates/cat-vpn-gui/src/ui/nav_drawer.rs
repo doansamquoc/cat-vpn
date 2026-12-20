@@ -142,7 +142,7 @@ impl NavDrawer {
             .build();
 
         let import_btn = gtk4::Button::builder()
-            .label("Import .ovpn")
+            .label("Import Profile")
             .css_classes(["suggested-action", "pill"])
             .hexpand(true)
             .build();

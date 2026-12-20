@@ -158,4 +158,24 @@ mod tests {
         assert!(resp.contains("200 OK"));
         assert_eq!(server.await.unwrap(), Some("TEST_TOKEN+123=".to_string()));
     }
+
+    #[tokio::test]
+    async fn await_saml_callback_cancels_only_when_signaled() {
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap().to_string();
+        drop(probe);
+
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let task = tokio::spawn(async move { await_saml_callback(&addr, cancel_rx).await });
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            !task.is_finished(),
+            "SAML listener exited early before cancel signal"
+        );
+
+        cancel_tx.send(()).unwrap();
+        let res = task.await.unwrap();
+        assert!(res.is_err());
+    }
 }

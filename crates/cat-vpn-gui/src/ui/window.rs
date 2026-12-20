@@ -6,7 +6,8 @@ use crate::dbus_client::{HelperCommand, HelperEvent};
 use crate::desktop_theme::{detect_initial_theme_fast, DesktopTheme};
 use crate::global_menu::{GlobalMenuCommand, GlobalMenuHandle};
 use crate::secrets::{
-    delete_secret, load_secret, store_secret, KIND_KEY_PASSPHRASE, KIND_PASSWORD,
+    delete_all_profile_secrets, load_profile_secrets, store_profile_secrets, store_secret,
+    KIND_KEY_PASSPHRASE, KIND_PASSWORD,
 };
 use crate::traffic_history::TrafficHistory;
 use crate::tray::{CatTray, TrayCommand, TrayProfileItem};
@@ -17,8 +18,9 @@ use crate::ui::nav_drawer::{NavDrawer, NavDrawerCallbacks};
 use crate::ui::profile_form::build_profile_form_page;
 use crate::ui::settings_page::{apply_theme, EngineActionCallbacks, SettingsPage};
 use cat_vpn_core::{
-    import_ovpn_file, now_epoch_secs, validate_auth_url, AppSettings, AuthMode, AuthPromptKind,
-    ConnectionState, LogEntry, ProfileSource, ProfileStore, StatusSnapshot, VpnProfile,
+    import_profile_file, now_epoch_secs, validate_auth_url, AppSettings, AuthMode, AuthPromptKind,
+    ConnectPayload, ConnectRequest, ConnectionState, LogEntry, ProfileSource, ProfileStore,
+    ProtocolConfig, StatusSnapshot, VpnProfile, CONNECT_REQUEST_SCHEMA_VERSION,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -429,14 +431,19 @@ impl MainController {
             let Some(idx) = st.profiles.iter().position(|p| p.id == pid) else {
                 return;
             };
-            if st.profiles[idx].source == ProfileSource::ImportedOvpn
-                && !st.profiles[idx].openvpn.auth_mode_user_set
-                && st.profiles[idx].openvpn.auth_mode != AuthMode::WebAuthSaml
-            {
-                st.profiles[idx].openvpn.auth_mode = AuthMode::WebAuthSaml;
-                let profile_clone = st.profiles[idx].clone();
-                let _ = st.store.save_profile(&profile_clone);
-                true
+            if st.profiles[idx].source == ProfileSource::ImportedFile {
+                if let Some(ovpn) = st.profiles[idx].openvpn_mut() {
+                    if !ovpn.auth_mode_user_set && ovpn.auth_mode != AuthMode::WebAuthSaml {
+                        ovpn.auth_mode = AuthMode::WebAuthSaml;
+                        let profile_clone = st.profiles[idx].clone();
+                        let _ = st.store.save_profile(&profile_clone);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
             } else {
                 false
             }
@@ -623,6 +630,28 @@ impl MainController {
                 };
                 self.record_log(entry);
             }
+            HelperEvent::HelperLost => {
+                let was_active = {
+                    let mut st = self.state.borrow_mut();
+                    if st.status.state.is_active() {
+                        st.status.state = ConnectionState::Error;
+                        st.status.connected_since_epoch = None;
+                        st.status.auth_url = None;
+                        st.status.error_message =
+                            Some("VPN helper service disconnected unexpectedly.".into());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if was_active {
+                    self.dismiss_active_auth_dialog();
+                    self.refresh_status();
+                    self.sync_uptime_timer();
+                    self.sync_tray();
+                    self.show_toast("VPN helper disconnected");
+                }
+            }
             HelperEvent::EnginesLoaded(engines) => {
                 if let Some(sp) = self
                     .ui
@@ -792,57 +821,60 @@ impl MainController {
     }
 
     fn connect_profile(&self, id: Uuid) {
-        let (pname, raw_ovpn, sso_skip_initial_auth, saved_user) = {
+        let (profile, effective_ovpn) = {
             let mut st = self.state.borrow_mut();
             st.selected_profile_id = Some(id);
             st.settings.last_profile_id = Some(id);
             let _ = st.store.save_settings(&st.settings);
 
-            let Some(p) = st.profiles.iter().find(|p| p.id == id) else {
+            let Some(p) = st.profiles.iter().find(|p| p.id == id).cloned() else {
                 self.show_toast("Profile not found");
                 return;
             };
-            (
-                p.name.clone(),
-                st.store.effective_ovpn(p),
-                p.openvpn.sso_skip_initial_auth,
-                p.openvpn.username.clone().unwrap_or_default(),
-            )
+            let ovpn = st.store.effective_ovpn(&p);
+            (p, ovpn)
         };
         self.refresh_ui();
         self.sync_tray();
 
         let helper_tx = self.helper_tx.clone();
-        let pid = id;
+        let pid = profile.id;
+        let proto = profile.protocol;
+        let payload = match &profile.config {
+            ProtocolConfig::OpenVpn(ovpn) => ConnectPayload::OpenVpn {
+                raw_ovpn: effective_ovpn,
+                sso_skip_initial_auth: ovpn.sso_skip_initial_auth,
+                saved_username: ovpn.username.clone().filter(|s| !s.trim().is_empty()),
+            },
+            ProtocolConfig::WireGuard(wg) => ConnectPayload::WireGuard { config: wg.clone() },
+        };
+        let req_base = ConnectRequest {
+            schema_version: CONNECT_REQUEST_SCHEMA_VERSION,
+            profile_id: pid.to_string(),
+            profile_name: profile.name.clone(),
+            protocol: proto,
+            payload,
+            secrets: std::collections::HashMap::new(),
+            policy: profile.policy.clone(),
+        };
 
         self.rt_handle.spawn(async move {
-            let saved_password = load_secret(pid, KIND_PASSWORD).await.unwrap_or_default();
-            let saved_key_passphrase = load_secret(pid, KIND_KEY_PASSPHRASE)
-                .await
-                .unwrap_or_default();
-            let _ = helper_tx
-                .send(HelperCommand::Connect {
-                    profile_id: pid.to_string(),
-                    profile_name: pname,
-                    sso_skip_initial_auth,
-                    raw_ovpn,
-                    saved_username: saved_user,
-                    saved_password,
-                    saved_key_passphrase,
-                })
-                .await;
+            let mut req = req_base;
+            req.secrets = load_profile_secrets(pid, proto).await;
+            let _ = helper_tx.send(HelperCommand::Connect(Box::new(req))).await;
         });
     }
 
     fn prompt_import_ovpn(self: &Rc<Self>) {
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("OpenVPN Profiles (*.ovpn)"));
+        filter.set_name(Some("VPN Profiles (*.ovpn, *.conf)"));
         filter.add_pattern("*.ovpn");
+        filter.add_pattern("*.conf");
         let filters = gio::ListStore::new::<gtk4::FileFilter>();
         filters.append(&filter);
 
         let dialog = gtk4::FileDialog::builder()
-            .title("Import .ovpn Profile")
+            .title("Import VPN Profile")
             .modal(true)
             .filters(&filters)
             .build();
@@ -859,8 +891,9 @@ impl MainController {
             let Some(path) = file.path() else {
                 return;
             };
-            match import_ovpn_file(&path) {
-                Ok((profile, _)) => {
+            match import_profile_file(&path) {
+                Ok(imported) => {
+                    let profile = imported.profile;
                     let pid = profile.id;
                     let pname = profile.name.clone();
                     {
@@ -874,9 +907,32 @@ impl MainController {
                         st.settings.last_profile_id = Some(pid);
                         let _ = st.store.save_settings(&st.settings);
                     }
+                    if !imported.secrets.is_empty() {
+                        let secret_opts: std::collections::HashMap<String, Option<String>> =
+                            imported
+                                .secrets
+                                .into_iter()
+                                .map(|(k, v)| (k, Some(v)))
+                                .collect();
+                        let pname_for_keyring = pname.clone();
+                        c.rt_handle.spawn(async move {
+                            store_profile_secrets(pid, &pname_for_keyring, &secret_opts).await;
+                        });
+                    }
+                    for w in &imported.warnings {
+                        c.record_log(LogEntry {
+                            timestamp_secs: now_epoch_secs(),
+                            level: "WARN".into(),
+                            message: format!("[{pname}] {w}"),
+                        });
+                    }
                     c.refresh_ui();
                     c.sync_tray();
-                    c.show_toast(&format!("Imported \"{pname}\""));
+                    if imported.warnings.is_empty() {
+                        c.show_toast(&format!("Imported \"{pname}\""));
+                    } else {
+                        c.show_toast(&format!("Imported \"{pname}\" (unsafe directives ignored)"));
+                    }
                 }
                 Err(e) => {
                     c.show_toast(&format!("Import failed: {e}"));
@@ -894,15 +950,19 @@ impl MainController {
             &self.view().window,
             editing,
             &self.rt_handle,
-            Rc::new(move |profile, pw_opt, kp_opt| {
-                c_save.save_profile(profile, pw_opt, kp_opt);
+            Rc::new(move |profile, secrets| {
+                c_save.save_profile(profile, secrets);
             }),
             Rc::new(move |err| c_err.show_toast(&err)),
         );
         self.view().nav_view.push(&page);
     }
 
-    fn save_profile(&self, profile: VpnProfile, pw_opt: Option<String>, kp_opt: Option<String>) {
+    fn save_profile(
+        &self,
+        profile: VpnProfile,
+        secrets: std::collections::HashMap<String, Option<String>>,
+    ) {
         let pid = profile.id;
         let pname = profile.name.clone();
         {
@@ -917,17 +977,9 @@ impl MainController {
             let _ = st.store.save_settings(&st.settings);
         }
 
-        let label_pw = format!("Cat VPN: {pname}");
-        let label_kp = format!("Cat VPN Key: {pname}");
+        let pname_for_keyring = pname.clone();
         self.rt_handle.spawn(async move {
-            match pw_opt {
-                Some(pw) => store_secret(pid, KIND_PASSWORD, &label_pw, &pw).await,
-                None => delete_secret(pid, KIND_PASSWORD).await,
-            }
-            match kp_opt {
-                Some(kp) => store_secret(pid, KIND_KEY_PASSPHRASE, &label_kp, &kp).await,
-                None => delete_secret(pid, KIND_KEY_PASSPHRASE).await,
-            }
+            store_profile_secrets(pid, &pname_for_keyring, &secrets).await;
         });
 
         self.view().nav_view.pop();
@@ -1007,8 +1059,7 @@ impl MainController {
             }
         }
         self.rt_handle.spawn(async move {
-            delete_secret(id, KIND_PASSWORD).await;
-            delete_secret(id, KIND_KEY_PASSPHRASE).await;
+            delete_all_profile_secrets(id).await;
         });
         self.refresh_ui();
         self.sync_tray();
@@ -1140,7 +1191,9 @@ impl MainController {
         if kind == AuthPromptKind::UserPass && !username.trim().is_empty() {
             let mut st = self.state.borrow_mut();
             if let Some(p) = st.profiles.iter_mut().find(|p| p.id == pid) {
-                p.openvpn.username = Some(username.trim().to_string());
+                if let Some(ovpn) = p.openvpn_mut() {
+                    ovpn.username = Some(username.trim().to_string());
+                }
                 pname = p.name.clone();
                 let clone_p = p.clone();
                 let _ = st.store.save_profile(&clone_p);
@@ -1245,9 +1298,7 @@ impl MainController {
             .application_name("Cat VPN")
             .application_icon("io.github.catvpn")
             .version(env!("CARGO_PKG_VERSION"))
-            .comments(
-                "Lightweight GTK4 + Libadwaita OpenVPN client with WEB_AUTH/SAML & OTP support.",
-            )
+            .comments("Lightweight GTK4 + Libadwaita VPN client for OpenVPN and WireGuard.")
             .license_type(gtk4::License::MitX11)
             .build();
         about.present(Some(&self.view().window));

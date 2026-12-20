@@ -1,3 +1,4 @@
+use cat_vpn_core::{VpnProtocol, SECRET_KEY_WG_PRESHARED, SECRET_KEY_WG_PRIVATE};
 use std::collections::HashMap;
 use tracing::warn;
 use uuid::Uuid;
@@ -9,6 +10,15 @@ const ATTR_KIND: &str = "kind";
 
 pub const KIND_PASSWORD: &str = "password";
 pub const KIND_KEY_PASSPHRASE: &str = "key_passphrase";
+pub const KIND_WG_PRIVATE_KEY: &str = SECRET_KEY_WG_PRIVATE;
+pub const KIND_WG_PRESHARED_KEY: &str = SECRET_KEY_WG_PRESHARED;
+
+const ALL_SECRET_KINDS: &[&str] = &[
+    KIND_PASSWORD,
+    KIND_KEY_PASSPHRASE,
+    KIND_WG_PRIVATE_KEY,
+    KIND_WG_PRESHARED_KEY,
+];
 
 pub async fn store_secret(profile_id: Uuid, kind: &str, label: &str, secret: &str) {
     if secret.is_empty() {
@@ -74,5 +84,46 @@ pub async fn delete_secret(profile_id: Uuid, kind: &str) {
     ]);
     if let Err(e) = keyring.delete(&attrs).await {
         warn!("Failed to delete secret from keyring: {e}");
+    }
+}
+
+pub async fn load_profile_secrets(
+    profile_id: Uuid,
+    protocol: VpnProtocol,
+) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let kinds: &[&str] = match protocol {
+        VpnProtocol::OpenVpn => &[KIND_PASSWORD, KIND_KEY_PASSPHRASE],
+        VpnProtocol::WireGuard => &[KIND_WG_PRIVATE_KEY, KIND_WG_PRESHARED_KEY],
+    };
+    for &kind in kinds {
+        if let Some(val) = load_secret(profile_id, kind).await {
+            if !val.is_empty() {
+                map.insert(kind.to_string(), val);
+            }
+        }
+    }
+    map
+}
+
+pub async fn store_profile_secrets(
+    profile_id: Uuid,
+    profile_name: &str,
+    secrets: &HashMap<String, Option<String>>,
+) {
+    for (kind, value) in secrets {
+        match value {
+            Some(secret) if !secret.is_empty() => {
+                let label = format!("Cat VPN ({kind}): {profile_name}");
+                store_secret(profile_id, kind, &label, secret).await;
+            }
+            _ => delete_secret(profile_id, kind).await,
+        }
+    }
+}
+
+pub async fn delete_all_profile_secrets(profile_id: Uuid) {
+    for &kind in ALL_SECRET_KINDS {
+        delete_secret(profile_id, kind).await;
     }
 }

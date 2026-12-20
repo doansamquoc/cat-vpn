@@ -1,10 +1,33 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DistroKind {
+    Debian,
+    Fedora,
+    Arch,
+    #[default]
+    Unknown,
+}
+
+impl DistroKind {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Debian => "Debian / Ubuntu",
+            Self::Fedora => "Fedora / RPM",
+            Self::Arch => "Arch Linux",
+            Self::Unknown => "Linux",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PackageSource {
-    Apt {
-        packages: Vec<String>,
+    SystemPackages {
+        apt: Vec<String>,
+        dnf: Vec<String>,
+        pacman: Vec<String>,
         #[serde(default)]
         version_constraint: Option<String>,
     },
@@ -14,6 +37,22 @@ pub enum PackageSource {
         #[serde(default)]
         apt_deps: Vec<String>,
     },
+}
+
+impl PackageSource {
+    pub fn packages_for_distro(&self, distro: DistroKind) -> Vec<String> {
+        match self {
+            Self::SystemPackages {
+                apt, dnf, pacman, ..
+            } => match distro {
+                DistroKind::Debian => apt.clone(),
+                DistroKind::Fedora => dnf.clone(),
+                DistroKind::Arch => pacman.clone(),
+                DistroKind::Unknown => Vec::new(),
+            },
+            Self::PinnedDeb { .. } => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +84,7 @@ pub struct EngineStatusInfo {
     pub state: EngineInstallState,
 }
 
-/// Returns all built-in VPN engine manifests supported/planned by Cat VPN.
+/// Returns all built-in VPN engine manifests supported by Cat VPN.
 pub fn builtin_engines() -> Vec<EngineManifest> {
     vec![
         EngineManifest {
@@ -55,20 +94,25 @@ pub fn builtin_engines() -> Vec<EngineManifest> {
                 .into(),
             implemented: true,
             binaries: vec!["/usr/sbin/openvpn".into(), "/usr/bin/openvpn".into()],
-            source: PackageSource::Apt {
-                packages: vec!["openvpn".into()],
+            source: PackageSource::SystemPackages {
+                apt: vec!["openvpn".into()],
+                dnf: vec!["openvpn".into()],
+                pacman: vec!["openvpn".into()],
                 version_constraint: Some(">= 2.6".into()),
             },
         },
         EngineManifest {
             id: "wireguard".into(),
             display_name: "WireGuard".into(),
-            description: "WireGuard kernel VPN tools (backend integration coming in next release)."
-                .into(),
-            implemented: false,
-            binaries: vec!["/usr/bin/wg-quick".into(), "/usr/sbin/wg-quick".into()],
-            source: PackageSource::Apt {
-                packages: vec!["wireguard-tools".into()],
+            description:
+                "WireGuard kernel VPN engine with built-in routing, DNS, and handshake monitoring."
+                    .into(),
+            implemented: true,
+            binaries: vec!["/usr/bin/wg".into(), "/usr/sbin/wg".into()],
+            source: PackageSource::SystemPackages {
+                apt: vec!["wireguard-tools".into(), "iproute2".into()],
+                dnf: vec!["wireguard-tools".into(), "iproute".into()],
+                pacman: vec!["wireguard-tools".into(), "iproute2".into()],
                 version_constraint: None,
             },
         },
@@ -91,7 +135,19 @@ mod tests {
         assert!(ovpn.binaries.iter().any(|b| b.ends_with("openvpn")));
 
         let wg = list.iter().find(|e| e.id == "wireguard").unwrap();
-        assert!(!wg.implemented);
+        assert!(wg.implemented);
+        assert_eq!(
+            wg.source.packages_for_distro(DistroKind::Debian),
+            vec!["wireguard-tools", "iproute2"]
+        );
+        assert_eq!(
+            wg.source.packages_for_distro(DistroKind::Fedora),
+            vec!["wireguard-tools", "iproute"]
+        );
+        assert_eq!(
+            wg.source.packages_for_distro(DistroKind::Arch),
+            vec!["wireguard-tools", "iproute2"]
+        );
         assert!(find_engine("openvpn").is_some());
         assert!(find_engine("unknown").is_none());
     }

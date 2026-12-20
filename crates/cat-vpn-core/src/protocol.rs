@@ -2,18 +2,85 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Extensible VPN protocol descriptor.
-/// New protocols (e.g., WireGuard) can be added as variants without breaking existing profiles.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Keep `#[serde(tag = "type", rename_all = "snake_case")]` for backwards compatibility
+/// with existing `profile.json` files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum VpnProtocol {
     #[default]
     OpenVpn,
+    WireGuard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtocolCapabilities {
+    pub engine_id: &'static str,
+    pub import_extensions: &'static [&'static str],
+    pub supports_manual_form: bool,
+    pub supports_interactive_auth: bool,
+    pub supports_traffic_stats: bool,
+    pub implemented: bool,
 }
 
 impl VpnProtocol {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::OpenVpn => "openvpn",
+            Self::WireGuard => "wireguard",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "openvpn" => Some(Self::OpenVpn),
+            "wireguard" => Some(Self::WireGuard),
+            _ => None,
+        }
+    }
+
     pub fn display_name(&self) -> &'static str {
         match self {
             Self::OpenVpn => "OpenVPN",
+            Self::WireGuard => "WireGuard",
+        }
+    }
+
+    pub fn from_index(idx: u32) -> Self {
+        match idx {
+            1 => Self::WireGuard,
+            _ => Self::OpenVpn,
+        }
+    }
+
+    pub fn to_index(self) -> u32 {
+        match self {
+            Self::OpenVpn => 0,
+            Self::WireGuard => 1,
+        }
+    }
+
+    pub fn all_supported() -> &'static [VpnProtocol] {
+        &[Self::OpenVpn, Self::WireGuard]
+    }
+
+    pub fn capabilities(self) -> ProtocolCapabilities {
+        match self {
+            Self::OpenVpn => ProtocolCapabilities {
+                engine_id: "openvpn",
+                import_extensions: &["ovpn"],
+                supports_manual_form: true,
+                supports_interactive_auth: true,
+                supports_traffic_stats: true,
+                implemented: true,
+            },
+            Self::WireGuard => ProtocolCapabilities {
+                engine_id: "wireguard",
+                import_extensions: &["conf"],
+                supports_manual_form: true,
+                supports_interactive_auth: false,
+                supports_traffic_stats: true,
+                implemented: true,
+            },
         }
     }
 }

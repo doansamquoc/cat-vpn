@@ -90,6 +90,11 @@ impl SettingsPage {
             .subtitle("Reconnect to last active profile when app starts")
             .active(initial.auto_connect_on_startup)
             .build();
+        let default_autoreconnect_row = adw::SwitchRow::builder()
+            .title("Auto-reconnect by Default")
+            .subtitle("Default recovery behavior for newly created profiles")
+            .active(initial.default_auto_reconnect)
+            .build();
         let autostart_row = adw::SwitchRow::builder()
             .title("Start on Login")
             .subtitle("Launch Cat VPN automatically in your desktop session")
@@ -99,6 +104,7 @@ impl SettingsPage {
         behavior_group.add(&tray_row);
         behavior_group.add(&notif_row);
         behavior_group.add(&autoconnect_row);
+        behavior_group.add(&default_autoreconnect_row);
         behavior_group.add(&autostart_row);
         prefs_page.add(&behavior_group);
 
@@ -175,6 +181,15 @@ impl SettingsPage {
             autoconnect_row.connect_active_notify(move |row| {
                 let mut s = st.borrow_mut();
                 s.auto_connect_on_startup = row.is_active();
+                cb(s.clone());
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            let cb = Rc::clone(&on_change);
+            default_autoreconnect_row.connect_active_notify(move |row| {
+                let mut s = st.borrow_mut();
+                s.default_auto_reconnect = row.is_active();
                 cb(s.clone());
             });
         }

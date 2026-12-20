@@ -1,7 +1,8 @@
 use crate::protocol::{
     AuthMode, ThemePreference, TlsKeyMode, TransportProto, TrayIconPreference, VpnProtocol,
 };
-use serde::{Deserialize, Serialize};
+use crate::wireguard::{validate_cidr, validate_endpoint, validate_wg_key, WireGuardConfig};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
@@ -9,9 +10,34 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileSource {
-    ImportedOvpn,
+    #[serde(alias = "imported_ovpn")]
+    ImportedFile,
     #[default]
     Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionPolicy {
+    #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
+    #[serde(default = "default_true")]
+    pub reconnect_on_resume: bool,
+    #[serde(default = "default_max_reconnect_attempts")]
+    pub max_reconnect_attempts: u32,
+}
+
+fn default_max_reconnect_attempts() -> u32 {
+    10
+}
+
+impl Default for ConnectionPolicy {
+    fn default() -> Self {
+        Self {
+            auto_reconnect: true,
+            reconnect_on_resume: true,
+            max_reconnect_attempts: default_max_reconnect_attempts(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,45 +100,170 @@ impl Default for OpenVpnConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "protocol", content = "data", rename_all = "snake_case")]
+pub enum ProtocolConfig {
+    OpenVpn(OpenVpnConfig),
+    WireGuard(WireGuardConfig),
+}
+
+impl ProtocolConfig {
+    pub fn protocol(&self) -> VpnProtocol {
+        match self {
+            Self::OpenVpn(_) => VpnProtocol::OpenVpn,
+            Self::WireGuard(_) => VpnProtocol::WireGuard,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VpnProfile {
     pub id: Uuid,
     pub name: String,
-    #[serde(default)]
     pub protocol: VpnProtocol,
-    #[serde(default)]
     pub source: ProfileSource,
-    pub openvpn: OpenVpnConfig,
+    pub config: ProtocolConfig,
+    pub policy: ConnectionPolicy,
     pub created_at: u64,
     pub updated_at: u64,
 }
 
+#[derive(Deserialize)]
+struct RawVpnProfile {
+    id: Uuid,
+    name: String,
+    #[serde(default)]
+    protocol: Option<VpnProtocol>,
+    #[serde(default)]
+    source: ProfileSource,
+    #[serde(default)]
+    config: Option<ProtocolConfig>,
+    // Legacy OpenVPN-only field kept for backwards-compatible deserialization.
+    #[serde(default)]
+    openvpn: Option<OpenVpnConfig>,
+    #[serde(default)]
+    policy: ConnectionPolicy,
+    created_at: u64,
+    updated_at: u64,
+}
+
+impl<'de> Deserialize<'de> for VpnProfile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawVpnProfile::deserialize(deserializer)?;
+        let config = if let Some(cfg) = raw.config {
+            cfg
+        } else if let Some(ovpn) = raw.openvpn {
+            ProtocolConfig::OpenVpn(ovpn)
+        } else {
+            return Err(serde::de::Error::missing_field("config"));
+        };
+        let protocol = raw.protocol.unwrap_or_else(|| config.protocol());
+        Ok(Self {
+            id: raw.id,
+            name: raw.name,
+            protocol,
+            source: raw.source,
+            config,
+            policy: raw.policy,
+            created_at: raw.created_at,
+            updated_at: raw.updated_at,
+        })
+    }
+}
+
 impl VpnProfile {
     pub fn new_manual(name: String, openvpn: OpenVpnConfig) -> Self {
+        Self::new_manual_config(name, ProtocolConfig::OpenVpn(openvpn))
+    }
+
+    pub fn new_manual_config(name: String, config: ProtocolConfig) -> Self {
         let now = now_epoch_secs();
         Self {
             id: Uuid::new_v4(),
             name,
-            protocol: VpnProtocol::OpenVpn,
+            protocol: config.protocol(),
             source: ProfileSource::Manual,
-            openvpn,
+            config,
+            policy: ConnectionPolicy::default(),
             created_at: now,
             updated_at: now,
         }
     }
 
+    pub fn new_imported(name: String, config: ProtocolConfig) -> Self {
+        let now = now_epoch_secs();
+        Self {
+            id: Uuid::new_v4(),
+            name,
+            protocol: config.protocol(),
+            source: ProfileSource::ImportedFile,
+            config,
+            policy: ConnectionPolicy::default(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    pub fn openvpn(&self) -> Option<&OpenVpnConfig> {
+        match &self.config {
+            ProtocolConfig::OpenVpn(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn openvpn_mut(&mut self) -> Option<&mut OpenVpnConfig> {
+        match &mut self.config {
+            ProtocolConfig::OpenVpn(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn wireguard(&self) -> Option<&WireGuardConfig> {
+        match &self.config {
+            ProtocolConfig::WireGuard(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn wireguard_mut(&mut self) -> Option<&mut WireGuardConfig> {
+        match &mut self.config {
+            ProtocolConfig::WireGuard(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
     pub fn subtitle(&self) -> String {
-        let host = if self.openvpn.remote_host.trim().is_empty() {
-            "custom remote"
-        } else {
-            self.openvpn.remote_host.trim()
-        };
-        format!(
-            "{} • {}:{} • {}",
-            self.protocol.display_name(),
-            host,
-            self.openvpn.remote_port,
-            self.openvpn.auth_mode.short_label()
-        )
+        match &self.config {
+            ProtocolConfig::OpenVpn(ovpn) => {
+                let host = if ovpn.remote_host.trim().is_empty() {
+                    "custom remote"
+                } else {
+                    ovpn.remote_host.trim()
+                };
+                format!(
+                    "{} • {}:{} • {}",
+                    self.protocol.display_name(),
+                    host,
+                    ovpn.remote_port,
+                    ovpn.auth_mode.short_label()
+                )
+            }
+            ProtocolConfig::WireGuard(wg) => {
+                let endpoint = if wg.endpoint.trim().is_empty() {
+                    "no endpoint"
+                } else {
+                    wg.endpoint.trim()
+                };
+                let addr = wg
+                    .addresses
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("unassigned");
+                format!("{} • {} • {}", self.protocol.display_name(), endpoint, addr)
+            }
+        }
     }
 }
 
@@ -128,6 +279,8 @@ pub struct AppSettings {
     pub notifications: bool,
     #[serde(default)]
     pub auto_connect_on_startup: bool,
+    #[serde(default = "default_true")]
+    pub default_auto_reconnect: bool,
     #[serde(default)]
     pub autostart_on_login: bool,
     #[serde(default)]
@@ -146,6 +299,7 @@ impl Default for AppSettings {
             minimize_to_tray: true,
             notifications: true,
             auto_connect_on_startup: false,
+            default_auto_reconnect: true,
             autostart_on_login: false,
             last_profile_id: None,
         }
@@ -168,6 +322,16 @@ pub enum ValidationError {
     MissingClientCertOrKey,
     #[error("Imported .ovpn profile has empty configuration")]
     EmptyRawOvpn,
+    #[error("At least one WireGuard interface address (CIDR) is required")]
+    MissingWgAddress,
+    #[error("Invalid WireGuard address or CIDR: {0}")]
+    InvalidWgAddress(String),
+    #[error("WireGuard peer public key must be valid 32-byte Base64")]
+    InvalidWgPublicKey,
+    #[error("Invalid WireGuard endpoint (expected host:port)")]
+    InvalidWgEndpoint,
+    #[error("Invalid WireGuard AllowedIPs CIDR: {0}")]
+    InvalidWgAllowedIp(String),
 }
 
 /// Validates profile fields before saving or connecting.
@@ -175,44 +339,70 @@ pub fn validate_profile(profile: &VpnProfile) -> Result<(), ValidationError> {
     if profile.name.trim().is_empty() {
         return Err(ValidationError::EmptyName);
     }
-    let cfg = &profile.openvpn;
-    if profile.source == ProfileSource::ImportedOvpn {
-        if cfg.raw_ovpn.as_deref().unwrap_or("").trim().is_empty() {
-            return Err(ValidationError::EmptyRawOvpn);
-        }
-        return Ok(());
-    }
 
-    let host = cfg.remote_host.trim();
-    if host.is_empty() {
-        return Err(ValidationError::EmptyRemoteHost);
+    match &profile.config {
+        ProtocolConfig::OpenVpn(cfg) => {
+            if profile.source == ProfileSource::ImportedFile {
+                if cfg.raw_ovpn.as_deref().unwrap_or("").trim().is_empty() {
+                    return Err(ValidationError::EmptyRawOvpn);
+                }
+                return Ok(());
+            }
+
+            let host = cfg.remote_host.trim();
+            if host.is_empty() {
+                return Err(ValidationError::EmptyRemoteHost);
+            }
+            if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(ValidationError::InvalidRemoteHost);
+            }
+            if cfg.remote_port == 0 {
+                return Err(ValidationError::InvalidPort);
+            }
+            if cfg.ca_cert_pem.as_deref().unwrap_or("").trim().is_empty() {
+                return Err(ValidationError::MissingCaCert);
+            }
+            if cfg.auth_mode.needs_client_cert()
+                && (cfg
+                    .client_cert_pem
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                    || cfg
+                        .client_key_pem
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty())
+            {
+                return Err(ValidationError::MissingClientCertOrKey);
+            }
+            Ok(())
+        }
+        ProtocolConfig::WireGuard(wg) => {
+            if wg.addresses.is_empty() {
+                return Err(ValidationError::MissingWgAddress);
+            }
+            for addr in &wg.addresses {
+                if !validate_cidr(addr) {
+                    return Err(ValidationError::InvalidWgAddress(addr.clone()));
+                }
+            }
+            if !validate_wg_key(&wg.peer_public_key) {
+                return Err(ValidationError::InvalidWgPublicKey);
+            }
+            if !wg.endpoint.trim().is_empty() && !validate_endpoint(&wg.endpoint) {
+                return Err(ValidationError::InvalidWgEndpoint);
+            }
+            for cidr in &wg.allowed_ips {
+                if !validate_cidr(cidr) {
+                    return Err(ValidationError::InvalidWgAllowedIp(cidr.clone()));
+                }
+            }
+            Ok(())
+        }
     }
-    if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(ValidationError::InvalidRemoteHost);
-    }
-    if cfg.remote_port == 0 {
-        return Err(ValidationError::InvalidPort);
-    }
-    if cfg.ca_cert_pem.as_deref().unwrap_or("").trim().is_empty() {
-        return Err(ValidationError::MissingCaCert);
-    }
-    if cfg.auth_mode.needs_client_cert()
-        && (cfg
-            .client_cert_pem
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-            || cfg
-                .client_key_pem
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .is_empty())
-    {
-        return Err(ValidationError::MissingClientCertOrKey);
-    }
-    Ok(())
 }
 
 pub fn now_epoch_secs() -> u64 {
@@ -220,4 +410,59 @@ pub fn now_epoch_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+
+    #[test]
+    fn deserializes_legacy_openvpn_profile_json() {
+        let legacy_json = r#"{
+            "id": "550e8400-e29b-41d4-a716-446655440000",
+            "name": "Legacy Office",
+            "protocol": { "type": "open_vpn" },
+            "source": "imported_ovpn",
+            "openvpn": {
+                "remote_host": "vpn.legacy.local",
+                "remote_port": 1194,
+                "transport": "udp",
+                "auth_mode": "user_pass",
+                "auth_mode_user_set": true,
+                "is_aws_saml": false,
+                "sso_skip_initial_auth": false,
+                "raw_ovpn": "client\nremote vpn.legacy.local 1194\n"
+            },
+            "created_at": 100,
+            "updated_at": 200
+        }"#;
+
+        let loaded: VpnProfile = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(loaded.name, "Legacy Office");
+        assert_eq!(loaded.protocol, VpnProtocol::OpenVpn);
+        assert_eq!(loaded.source, ProfileSource::ImportedFile);
+        assert!(loaded.policy.auto_reconnect);
+        assert!(loaded.policy.reconnect_on_resume);
+        assert_eq!(loaded.openvpn().unwrap().remote_host, "vpn.legacy.local");
+    }
+
+    #[test]
+    fn validates_wireguard_profile() {
+        let valid_pub = B64.encode([7_u8; 32]);
+        let profile = VpnProfile::new_manual_config(
+            "Home WG".into(),
+            ProtocolConfig::WireGuard(WireGuardConfig {
+                addresses: vec!["10.66.66.2/32".into()],
+                peer_public_key: valid_pub,
+                endpoint: "wg.example.com:51820".into(),
+                allowed_ips: vec!["0.0.0.0/0".into(), "::/0".into()],
+                ..Default::default()
+            }),
+        );
+        assert!(validate_profile(&profile).is_ok());
+        assert!(profile.subtitle().contains("WireGuard"));
+        assert!(profile.subtitle().contains("wg.example.com:51820"));
+    }
 }

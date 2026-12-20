@@ -1,0 +1,46 @@
+# Maintainer: Cat VPN Contributors <dev@cat-vpn.local>
+pkgname=cat-vpn
+pkgver=0.1.0.beta.202612191200
+pkgrel=1
+pkgdesc="Lightweight GTK4 + Libadwaita VPN client for OpenVPN and WireGuard"
+arch=('x86_64' 'aarch64')
+url="https://github.com/cat-vpn/cat-vpn"
+license=('MIT')
+depends=('gtk4' 'libadwaita' 'librsvg' 'polkit' 'xdg-utils')
+optdepends=(
+    'openvpn: OpenVPN 2.6+ backend support'
+    'wireguard-tools: WireGuard backend support'
+    'iproute2: Routing and interface management for WireGuard'
+)
+makedepends=('cargo' 'pkgconf')
+install=cat-vpn.install
+
+_srcroot="${CAT_VPN_SRCROOT:-${startdir}/../..}"
+
+build() {
+    cd "$_srcroot"
+    cargo build --workspace --release --locked
+}
+
+package() {
+    local target_dir="${CARGO_TARGET_DIR:-${_srcroot}/target}/release"
+    install -Dm755 "${target_dir}/cat-vpn" "${pkgdir}/usr/bin/cat-vpn"
+    install -Dm755 "${target_dir}/cat-vpn-helper" "${pkgdir}/usr/lib/cat-vpn/cat-vpn-helper"
+    install -Dm755 "${_srcroot}/packaging/cat-vpn-dns-hook.sh" "${pkgdir}/usr/lib/cat-vpn/cat-vpn-dns-hook.sh"
+    install -Dm644 "${_srcroot}/packaging/io.github.catvpn.desktop" "${pkgdir}/usr/share/applications/io.github.catvpn.desktop"
+    install -Dm644 "${_srcroot}/assets/icons/icon.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/io.github.catvpn.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray-connected.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/cat-vpn-tray-connected.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray-connecting.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/cat-vpn-tray-connecting.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/cat-vpn-tray.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray-connected-dark.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/cat-vpn-tray-connected-dark.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray-connecting-dark.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/cat-vpn-tray-connecting-dark.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray-dark.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/cat-vpn-tray-dark.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray-symbolic.svg" "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/cat-vpn-tray-symbolic.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray-connecting-symbolic.svg" "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/cat-vpn-tray-connecting-symbolic.svg"
+    install -Dm644 "${_srcroot}/assets/icons/tray-connected-symbolic.svg" "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/cat-vpn-tray-connected-symbolic.svg"
+    install -Dm644 "${_srcroot}/packaging/io.github.catvpn.Helper.conf" "${pkgdir}/usr/share/dbus-1/system.d/io.github.catvpn.Helper.conf"
+    install -Dm644 "${_srcroot}/packaging/io.github.catvpn.Helper.service" "${pkgdir}/usr/share/dbus-1/system-services/io.github.catvpn.Helper.service"
+    install -Dm644 "${_srcroot}/packaging/cat-vpn-helper.service" "${pkgdir}/usr/lib/systemd/system/cat-vpn-helper.service"
+    install -Dm644 "${_srcroot}/packaging/io.github.catvpn.policy" "${pkgdir}/usr/share/polkit-1/actions/io.github.catvpn.policy"
+    install -Dm644 "${_srcroot}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

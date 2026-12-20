@@ -65,7 +65,8 @@ impl TrayIcons {
             ConnectionState::Connected => &self.connected,
             ConnectionState::Connecting
             | ConnectionState::WaitingForBrowserAuth
-            | ConnectionState::Reconnecting => &self.connecting,
+            | ConnectionState::Reconnecting
+            | ConnectionState::Disconnecting => &self.connecting,
             ConnectionState::Disconnected | ConnectionState::Error => &self.disconnected,
         }
     }
@@ -139,6 +140,7 @@ impl Tray for CatTray {
             (ConnectionState::Connecting | ConnectionState::Reconnecting, Some(name)) => {
                 format!("Cat VPN — Connecting ({name})")
             }
+            (ConnectionState::Disconnecting, _) => "Cat VPN — Disconnecting".into(),
             _ => "Cat VPN — Disconnected".into(),
         }
     }
@@ -152,7 +154,8 @@ impl Tray for CatTray {
             ConnectionState::Connected => "cat-vpn-tray-connected",
             ConnectionState::Connecting
             | ConnectionState::WaitingForBrowserAuth
-            | ConnectionState::Reconnecting => "cat-vpn-tray-connecting",
+            | ConnectionState::Reconnecting
+            | ConnectionState::Disconnecting => "cat-vpn-tray-connecting",
             ConnectionState::Disconnected | ConnectionState::Error => "cat-vpn-tray",
         };
         if self.use_symbolic_icon {
