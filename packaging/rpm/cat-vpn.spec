@@ -46,6 +46,7 @@ install -Dm644 "%{_sourcedir}/packaging/io.github.catvpn.Helper.conf" "%{buildro
 install -Dm644 "%{_sourcedir}/packaging/io.github.catvpn.Helper.service" "%{buildroot}%{_datadir}/dbus-1/system-services/io.github.catvpn.Helper.service"
 install -Dm644 "%{_sourcedir}/packaging/cat-vpn-helper.service" "%{buildroot}/usr/lib/systemd/system/cat-vpn-helper.service"
 install -Dm644 "%{_sourcedir}/packaging/io.github.catvpn.policy" "%{buildroot}%{_datadir}/polkit-1/actions/io.github.catvpn.policy"
+install -Dm644 "%{_sourcedir}/LICENSE" "%{buildroot}%{_licensedir}/%{name}/LICENSE"
 
 %post
 if command -v systemctl >/dev/null 2>&1; then
@@ -66,7 +67,7 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 %files
-%license %{_sourcedir}/LICENSE
+%license %{_licensedir}/%{name}/LICENSE
 %{_bindir}/cat-vpn
 /usr/lib/cat-vpn/cat-vpn-helper
 /usr/lib/cat-vpn/cat-vpn-dns-hook.sh
@@ -78,3 +79,7 @@ fi
 %{_datadir}/dbus-1/system-services/io.github.catvpn.Helper.service
 /usr/lib/systemd/system/cat-vpn-helper.service
 %{_datadir}/polkit-1/actions/io.github.catvpn.policy
+
+%changelog
+* Sun Dec 20 2026 Cat VPN Contributors <dev@cat-vpn.local> - 0.1.0~beta.202612201055-1
+- Add multi-protocol architecture, WireGuard backend, stability hardening, and Fedora RPM packaging.
