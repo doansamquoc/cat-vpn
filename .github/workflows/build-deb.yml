@@ -3,10 +3,11 @@ name: Build Packages
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*', '[0-9].*' ]
   pull_request:
     branches: [ main ]
   release:
-    types: [published]
+    types: [created]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -32,9 +33,9 @@ jobs:
           persist-credentials: false
 
       - name: Verify release tag matches Cargo.toml version
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.event.release.tag_name || inputs.release_tag }}
         run: |
           CARGO_VERSION=$(awk '
             /^\[workspace\.package\]/ { in_sec=1; next }
@@ -213,7 +214,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     needs: [build-deb, build-rpm, build-arch]
     runs-on: ubuntu-24.04
     permissions:
@@ -225,12 +226,31 @@ jobs:
           path: dist/
           merge-multiple: true
 
-      - name: Generate combined checksums and upload to GitHub Release
+      - name: Generate combined checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.event.release.tag_name || inputs.release_tag }}
         run: |
           cd dist
           sha256sum *.deb *.rpm *.pkg.tar.zst > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "$RELEASE_TAG" *.deb *.rpm *.pkg.tar.zst SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+
+          if meta=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isImmutable 2>/dev/null); then
+            is_draft=$(echo "$meta" | jq -r '.isDraft')
+            is_immutable=$(echo "$meta" | jq -r '.isImmutable')
+            if [ "$is_draft" = "false" ] && [ "$is_immutable" = "true" ]; then
+              echo "::error::Release '$RELEASE_TAG' is already published and immutable. Push a new version tag or create a Draft release first so assets can be attached before publishing."
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" *.deb *.rpm *.pkg.tar.zst SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            EXTRA_ARGS=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" *.deb *.rpm *.pkg.tar.zst SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TAG" \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
+          fi

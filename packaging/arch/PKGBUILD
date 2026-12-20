@@ -14,6 +14,7 @@ optdepends=(
 )
 makedepends=('cargo' 'pkgconf')
 install=cat-vpn.install
+options=('!debug')
 
 _srcroot="${CAT_VPN_SRCROOT:-${startdir}/../..}"
 
