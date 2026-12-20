@@ -1,9 +1,14 @@
+#[cfg(test)]
+mod tests;
+mod view;
+
 use crate::dbus_client::{HelperCommand, HelperEvent};
 use crate::desktop_theme::{detect_initial_theme_fast, DesktopTheme};
 use crate::global_menu::{GlobalMenuCommand, GlobalMenuHandle};
 use crate::secrets::{
     delete_secret, load_secret, store_secret, KIND_KEY_PASSPHRASE, KIND_PASSWORD,
 };
+use crate::traffic_history::TrafficHistory;
 use crate::tray::{CatTray, TrayCommand, TrayProfileItem};
 use crate::ui::auth_dialog::{present_auth_dialog, present_web_auth_dialog, ActiveAuthDialog};
 use crate::ui::logs_page::{format_logs_for_export, format_utc_filename_timestamp, LogsPage};
@@ -26,6 +31,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use tracing::{error, warn};
 use uuid::Uuid;
+use view::WindowUi;
 
 const MAX_LOG_LINES: usize = 2000;
 
@@ -38,29 +44,33 @@ struct ControllerState {
     status: StatusSnapshot,
     logs: VecDeque<LogEntry>,
     uptime_timer: Option<glib::SourceId>,
-    quitting: bool,
     last_notified_state: ConnectionState,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Default)]
+enum ResumePage {
+    #[default]
+    Home,
+    Logs,
+    Settings,
+}
+
+/// Owns the application session. Window widgets can be dropped independently of
+/// the D-Bus subscriptions, tray, active connection and its sampled history.
 pub struct MainController {
     app: adw::Application,
-    window: gtk4::ApplicationWindow,
-    toast_overlay: adw::ToastOverlay,
-    split_view: adw::OverlaySplitView,
-    nav_drawer: NavDrawer,
-    nav_view: adw::NavigationView,
-    main_page: MainPage,
-    logs_page: LogsPage,
-    state: Rc<RefCell<ControllerState>>,
+    ui: RefCell<Option<Rc<WindowUi>>>,
+    tray_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+    resume: Cell<ResumePage>,
+    history: Rc<RefCell<TrafficHistory>>,
+    state: RefCell<ControllerState>,
     helper_tx: async_channel::Sender<HelperCommand>,
     rt_handle: tokio::runtime::Handle,
-    tray_handle: Rc<RefCell<Option<TrayHandle<CatTray>>>>,
+    tray_handle: Option<TrayHandle<CatTray>>,
     global_menu_handle: Option<GlobalMenuHandle>,
     x11_xid: Rc<RefCell<Option<u32>>>,
-    active_web_auth_dialog: Rc<RefCell<Option<adw::Dialog>>>,
-    active_auth_dialog: Rc<RefCell<Option<ActiveAuthDialog>>>,
-    active_settings_page: Rc<RefCell<Option<SettingsPage>>>,
+    active_web_auth_dialog: RefCell<Option<adw::Dialog>>,
+    active_auth_dialog: RefCell<Option<ActiveAuthDialog>>,
 }
 
 impl MainController {
@@ -87,366 +97,33 @@ impl MainController {
             .filter(|id| profiles.iter().any(|p| p.id == *id))
             .or_else(|| profiles.first().map(|p| p.id));
 
-        let window = gtk4::ApplicationWindow::builder()
-            .application(app)
-            .title("Cat VPN")
-            .default_width(380)
-            .default_height(560)
-            .resizable(false)
-            .decorated(true)
-            .show_menubar(false)
-            .icon_name("io.github.catvpn")
-            .build();
-        window.set_titlebar(gtk4::Widget::NONE);
-        window.set_decorated(true);
-        window.set_resizable(false);
-        window.set_size_request(380, 560);
-        window.connect_maximized_notify(|win| {
-            if win.is_maximized() {
-                win.unmaximize();
-            }
-        });
-
-        let toast_overlay = adw::ToastOverlay::new();
-        let nav_view = adw::NavigationView::new();
-        let split_view = adw::OverlaySplitView::builder()
-            .collapsed(true)
-            .show_sidebar(false)
-            .pin_sidebar(false)
-            .enable_hide_gesture(true)
-            .enable_show_gesture(true)
-            .min_sidebar_width(236.0)
-            .max_sidebar_width(250.0)
-            .content(&nav_view)
-            .build();
-        toast_overlay.set_child(Some(&split_view));
-        window.set_child(Some(&toast_overlay));
-
-        let state = Rc::new(RefCell::new(ControllerState {
+        let state = RefCell::new(ControllerState {
             store,
             profiles,
             selected_profile_id,
             settings,
             desktop_theme: initial_desktop_theme,
             status: StatusSnapshot::default(),
-            logs: VecDeque::with_capacity(MAX_LOG_LINES),
+            logs: VecDeque::new(),
             uptime_timer: None,
-            quitting: false,
             last_notified_state: ConnectionState::Disconnected,
-        }));
-
-        // Placeholder controller built via Rc::new_cyclic so callbacks hold Weak<MainController>
-        let ctrl = Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
-            let weak_import = weak.clone();
-            let weak_add = weak.clone();
-            let weak_logs = weak.clone();
-            let weak_settings = weak.clone();
-            let weak_about = weak.clone();
-            let weak_primary = weak.clone();
-            let weak_auth_url = weak.clone();
-            let weak_select = weak.clone();
-            let weak_connect = weak.clone();
-            let weak_edit = weak.clone();
-            let weak_dup = weak.clone();
-            let weak_del = weak.clone();
-            let sv_toggle = split_view.clone();
-
-            let main_page = MainPage::new(MainPageCallbacks {
-                on_open_drawer: Rc::new(move || {
-                    let shown = sv_toggle.shows_sidebar();
-                    sv_toggle.set_show_sidebar(!shown);
-                }),
-                on_import_ovpn: Rc::new(move || {
-                    if let Some(c) = weak_import.upgrade() {
-                        c.prompt_import_ovpn();
-                    }
-                }),
-                on_add_manual: Rc::new(move || {
-                    if let Some(c) = weak_add.upgrade() {
-                        c.open_profile_form(None);
-                    }
-                }),
-                on_open_logs: Rc::new(move || {
-                    if let Some(c) = weak_logs.upgrade() {
-                        c.open_logs();
-                    }
-                }),
-                on_open_settings: Rc::new(move || {
-                    if let Some(c) = weak_settings.upgrade() {
-                        c.open_settings();
-                    }
-                }),
-                on_open_about: Rc::new(move || {
-                    if let Some(c) = weak_about.upgrade() {
-                        c.open_about();
-                    }
-                }),
-                on_primary_action: Rc::new(move || {
-                    if let Some(c) = weak_primary.upgrade() {
-                        c.toggle_connection();
-                    }
-                }),
-                on_open_auth_url: Rc::new(move || {
-                    if let Some(c) = weak_auth_url.upgrade() {
-                        c.reopen_auth_url();
-                    }
-                }),
-                on_select_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_select.upgrade() {
-                        c.select_profile(id);
-                    }
-                }),
-                on_connect_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_connect.upgrade() {
-                        c.connect_profile(id);
-                    }
-                }),
-                on_edit_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_edit.upgrade() {
-                        c.edit_profile(id);
-                    }
-                }),
-                on_duplicate_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_dup.upgrade() {
-                        c.duplicate_profile(id);
-                    }
-                }),
-                on_delete_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_del.upgrade() {
-                        c.confirm_delete_profile(id);
-                    }
-                }),
-            });
-            main_page.bind_window_actions(&window);
-
-            let sv_close = split_view.clone();
-            let weak_d_home = weak.clone();
-            let weak_d_logs = weak.clone();
-            let weak_d_settings = weak.clone();
-            let weak_d_about = weak.clone();
-            let weak_d_import = weak.clone();
-            let weak_d_add = weak.clone();
-            let nav_drawer = NavDrawer::new(NavDrawerCallbacks {
-                on_close: Rc::new(move || {
-                    sv_close.set_show_sidebar(false);
-                }),
-                on_go_home: Rc::new(move || {
-                    if let Some(c) = weak_d_home.upgrade() {
-                        c.go_home();
-                    }
-                }),
-                on_open_logs: Rc::new(move || {
-                    if let Some(c) = weak_d_logs.upgrade() {
-                        c.open_logs();
-                    }
-                }),
-                on_open_settings: Rc::new(move || {
-                    if let Some(c) = weak_d_settings.upgrade() {
-                        c.open_settings();
-                    }
-                }),
-                on_open_about: Rc::new(move || {
-                    if let Some(c) = weak_d_about.upgrade() {
-                        c.open_about();
-                    }
-                }),
-                on_import_ovpn: Rc::new(move || {
-                    if let Some(c) = weak_d_import.upgrade() {
-                        c.prompt_import_ovpn();
-                    }
-                }),
-                on_add_manual: Rc::new(move || {
-                    if let Some(c) = weak_d_add.upgrade() {
-                        c.open_profile_form(None);
-                    }
-                }),
-            });
-            split_view.set_sidebar(Some(nav_drawer.widget()));
-
-            let weak_export = weak.clone();
-            let weak_clear = weak.clone();
-            let weak_copied = weak.clone();
-            let logs_page = LogsPage::new(
-                Rc::new(move || {
-                    if let Some(c) = weak_export.upgrade() {
-                        c.export_logs();
-                    }
-                }),
-                Rc::new(move || {
-                    if let Some(c) = weak_clear.upgrade() {
-                        c.clear_logs();
-                    }
-                }),
-                Rc::new(move || {
-                    if let Some(c) = weak_copied.upgrade() {
-                        c.show_toast("Logs copied to clipboard");
-                    }
-                }),
-            );
-
-            nav_view.push(&main_page.page);
-            let drawer_for_nav = nav_drawer.clone();
-            let weak_nav = weak.clone();
-            nav_view.connect_visible_page_notify(move |nv| {
-                if let Some(tag) = nv.visible_page().and_then(|p| p.tag()) {
-                    drawer_for_nav.set_active_tag(tag.as_str());
-                }
-                if let Some(controller) = weak_nav.upgrade() {
-                    controller.refresh_visible_page();
-                    controller.sync_uptime_timer();
-                }
-            });
-
-            Self {
-                app: app.clone(),
-                window: window.clone(),
-                toast_overlay,
-                split_view,
-                nav_drawer,
-                nav_view,
-                main_page,
-                logs_page,
-                state,
-                helper_tx,
-                rt_handle,
-                tray_handle: Rc::new(RefCell::new(tray_handle)),
-                global_menu_handle,
-                x11_xid: Rc::new(RefCell::new(None)),
-                active_web_auth_dialog: Rc::new(RefCell::new(None)),
-                active_auth_dialog: Rc::new(RefCell::new(None)),
-                active_settings_page: Rc::new(RefCell::new(None)),
-            }
         });
 
-        {
-            let quit_act = gio::SimpleAction::new("quit", None);
-            let c = Rc::clone(&ctrl);
-            quit_act.connect_activate(move |_, _| c.quit_app());
-            ctrl.window.add_action(&quit_act);
-
-            let export_act = gio::SimpleAction::new("export-logs", None);
-            let c_exp = Rc::clone(&ctrl);
-            export_act.connect_activate(move |_, _| c_exp.export_logs());
-            ctrl.window.add_action(&export_act);
-        }
-
-        // Apply X11 fixed-size / non-maximizable hints synchronously on realize (before map),
-        // on surface layout passes, on map, and 150ms post-map so Cutefish KWin disables Maximize.
-        {
-            let apply_hints = Rc::new(|win: &gtk4::ApplicationWindow| {
-                if let Some(surface) = win.surface() {
-                    if let Ok(x11_surface) = surface.downcast::<gdk4_x11::X11Surface>() {
-                        let xid = x11_surface.xid() as u32;
-                        let scale = win.scale_factor().max(1);
-                        let raw_w = if win.width() > 0 { win.width() } else { 380 };
-                        let raw_h = if win.height() > 0 { win.height() } else { 560 };
-                        let w = raw_w * scale;
-                        let h = raw_h * scale;
-                        if let Err(e) =
-                            crate::x11_hints::apply_fixed_non_maximizable_hints(xid, w, h)
-                        {
-                            warn!("Failed to apply X11 fixed/non-maximizable hints: {e}");
-                        }
-                    }
-                }
-            });
-
-            let apply_realize = Rc::clone(&apply_hints);
-            ctrl.window.connect_realize(move |win| {
-                apply_realize(win);
-                if let Some(surface) = win.surface() {
-                    let pending = Rc::new(Cell::new(false));
-                    let win_weak = win.downgrade();
-                    let apply_layout = Rc::clone(&apply_realize);
-                    surface.connect_layout(move |_, _, _| {
-                        if pending.replace(true) {
-                            return;
-                        }
-                        let pending_c = Rc::clone(&pending);
-                        let win_c = win_weak.clone();
-                        let apply_idle = Rc::clone(&apply_layout);
-                        glib::idle_add_local_once(move || {
-                            pending_c.set(false);
-                            if let Some(w) = win_c.upgrade() {
-                                apply_idle(&w);
-                            }
-                        });
-                    });
-                }
-            });
-
-            let apply_map = apply_hints;
-            ctrl.window.connect_map(move |win| {
-                apply_map(win);
-                let win_weak = win.downgrade();
-                let apply_timer = Rc::clone(&apply_map);
-                glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-                    if let Some(w) = win_weak.upgrade() {
-                        apply_timer(&w);
-                    }
-                });
-            });
-        }
-
-        // Register X11 window with Global Menu (Cutefish Statusbar / KDE AppMenu) on realize & map
-        if let Some(ref gm) = ctrl.global_menu_handle {
-            let bind_x11 = {
-                let gm_base = gm.clone();
-                let rt_base = ctrl.rt_handle.clone();
-                let xid_cell_base = Rc::clone(&ctrl.x11_xid);
-                move |win: &gtk4::ApplicationWindow| {
-                    if let Some(surface) = win.surface() {
-                        if let Ok(x11_surface) = surface.downcast::<gdk4_x11::X11Surface>() {
-                            let xid = x11_surface.xid() as u32;
-                            if xid_cell_base.replace(Some(xid)) == Some(xid) {
-                                return;
-                            }
-                            let gm_clone = gm_base.clone();
-                            rt_base.spawn(async move {
-                                gm_clone.register_x11_window(xid).await;
-                            });
-                        }
-                    }
-                }
-            };
-            let bind_realize = bind_x11.clone();
-            ctrl.window.connect_realize(move |win| bind_realize(win));
-            ctrl.window.connect_map(move |win| bind_x11(win));
-
-            let gm_unrealize = gm.clone();
-            let rt_unrealize = ctrl.rt_handle.clone();
-            let xid_cell_unrealize = Rc::clone(&ctrl.x11_xid);
-            ctrl.window.connect_unrealize(move |_| {
-                if let Some(xid) = xid_cell_unrealize.borrow_mut().take() {
-                    let gm_clone = gm_unrealize.clone();
-                    rt_unrealize.spawn(async move {
-                        gm_clone.unregister_x11_window(xid).await;
-                    });
-                }
-            });
-        }
-
-        ctrl.refresh_ui();
-        ctrl.sync_tray();
-
-        // Close-to-tray behavior
-        {
-            let c = Rc::clone(&ctrl);
-            ctrl.window.connect_close_request(move |_| {
-                let st = c.state.borrow();
-                if !st.quitting && st.settings.minimize_to_tray {
-                    drop(st);
-                    c.hide_to_tray();
-                    return glib::Propagation::Stop;
-                }
-                let is_active = st.status.state.is_active();
-                drop(st);
-                if is_active {
-                    let _ = c.helper_tx.try_send(HelperCommand::Disconnect);
-                }
-                glib::Propagation::Proceed
-            });
-        }
+        let ctrl = Rc::new(Self {
+            app: app.clone(),
+            ui: RefCell::default(),
+            tray_hold: RefCell::default(),
+            resume: Cell::default(),
+            history: Rc::default(),
+            state,
+            helper_tx,
+            rt_handle,
+            tray_handle,
+            global_menu_handle,
+            x11_xid: Rc::default(),
+            active_web_auth_dialog: RefCell::default(),
+            active_auth_dialog: RefCell::default(),
+        });
 
         // Listen to D-Bus Helper Events on GTK main loop
         {
@@ -504,81 +181,145 @@ impl MainController {
         }
 
         // Auto-connect on startup if enabled
-        {
+        let startup_profile = {
             let st = ctrl.state.borrow();
-            if st.settings.auto_connect_on_startup {
-                if let Some(pid) = st.selected_profile_id {
-                    drop(st);
-                    ctrl.connect_profile(pid);
-                }
-            }
+            st.selected_profile_id
+                .filter(|_| st.settings.auto_connect_on_startup)
+        };
+        if let Some(pid) = startup_profile {
+            ctrl.connect_profile(pid);
         }
 
         ctrl
     }
 
+    fn visible(&self) -> bool {
+        self.ui
+            .borrow()
+            .as_ref()
+            .is_some_and(|ui| ui.window.is_visible())
+    }
+
+    // Only for foreground actions. Background events must tolerate a missing view.
+    fn view(&self) -> Rc<WindowUi> {
+        self.ui
+            .borrow()
+            .as_ref()
+            .expect("window action without a window")
+            .clone()
+    }
+
     pub fn present(self: &Rc<Self>) {
-        self.window.present();
+        if self.ui.borrow().is_none() {
+            let ui = Rc::new(WindowUi::build(self));
+            self.ui.replace(Some(ui));
+            self.tray_hold.take();
+            self.refresh_ui();
+            match self.resume.take() {
+                ResumePage::Home => {}
+                ResumePage::Logs => self.open_logs(),
+                ResumePage::Settings => self.open_settings(),
+            }
+        }
+        self.view().window.present();
         self.refresh_visible_page();
         self.sync_uptime_timer();
         self.sync_tray();
     }
 
     fn hide_to_tray(self: &Rc<Self>) {
-        self.window.set_visible(false);
+        let ui = self.view();
+        ui.window.set_visible(false);
         self.sync_uptime_timer();
-        self.logs_page.clear_buffer();
-        // Release the native surface and renderer while the GTK widgets remain available.
-        // Leave windows with active dialogs or editing pages realized so their state survives.
-        if matches!(
-            self.nav_view
-                .visible_page()
-                .and_then(|p| p.tag())
-                .as_deref(),
-            Some("main" | "logs")
-        ) && self.active_auth_dialog.borrow().is_none()
-            && self.active_web_auth_dialog.borrow().is_none()
-            && self.window.is_realized()
-        {
-            gtk4::prelude::WidgetExt::unrealize(&self.window);
+        if let Some(logs) = ui.logs.borrow().as_ref() {
+            logs.clear_buffer();
         }
         self.sync_tray();
+        // Unwind close-request before destroying the window. A new activation
+        // or auth prompt in the meantime must win over this pending release.
+        self.schedule_release();
+    }
+
+    fn schedule_release(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(ctrl) = weak.upgrade() {
+                ctrl.release_hidden_view();
+            }
+        });
+    }
+
+    fn release_hidden_view(&self) {
+        let Some(ui) = self.ui.borrow().clone() else {
+            return;
+        };
+        if ui.window.is_visible()
+            || self.active_auth_dialog.borrow().is_some()
+            || self.active_web_auth_dialog.borrow().is_some()
+            || !ui.can_release()
+        {
+            return;
+        }
+        let page = match ui.nav_view.visible_page().and_then(|p| p.tag()).as_deref() {
+            Some("main") => ResumePage::Home,
+            Some("logs") => ResumePage::Logs,
+            Some("settings") => ResumePage::Settings,
+            _ => return,
+        };
+        self.resume.set(page);
+        // Without a hold, GTK would quit on destruction of the last window.
+        self.tray_hold.replace(Some(self.app.hold()));
+        self.ui.take();
+        ui.window.destroy();
+        drop(ui);
+        // Return free heap pages once per window teardown, never on status ticks.
+        #[cfg(target_env = "gnu")]
+        {
+            // SAFETY: glibc's thread-safe allocator takes only a padding size.
+            unsafe { libc::malloc_trim(0) };
+        }
     }
 
     fn page_is_visible(&self, tag: &str) -> bool {
-        self.window.is_visible()
-            && self
-                .nav_view
-                .visible_page()
-                .and_then(|p| p.tag())
-                .as_deref()
-                == Some(tag)
+        self.ui.borrow().as_ref().is_some_and(|ui| {
+            ui.window.is_visible()
+                && ui.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some(tag)
+        })
     }
 
     fn refresh_visible_page(&self) {
+        if !self.visible() {
+            return;
+        }
+        let ui = self.view();
         if self.page_is_visible("main") {
             self.refresh_status();
-            self.main_page.refresh_traffic();
+            ui.main_page.refresh_traffic();
         }
         let st = self.state.borrow();
-        if self.page_is_visible("logs") {
-            self.logs_page.set_logs(&st.logs);
-        } else {
-            self.logs_page.clear_buffer();
+        if let Some(logs) = ui.logs.borrow().as_ref() {
+            if self.page_is_visible("logs") {
+                logs.set_logs(&st.logs);
+            } else {
+                logs.clear_buffer();
+            }
         }
-        if self.window.is_visible() {
-            self.nav_drawer.set_logs_count(st.logs.len());
-        }
+        ui.nav_drawer.set_logs_count(st.logs.len());
     }
 
     fn show_toast(&self, msg: &str) {
-        let toast = adw::Toast::builder().title(msg).timeout(3).build();
-        self.toast_overlay.add_toast(toast);
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            let toast = adw::Toast::builder().title(msg).timeout(3).build();
+            ui.toast_overlay.add_toast(toast);
+        }
     }
 
     fn refresh_ui(&self) {
+        let Some(ui) = self.ui.borrow().clone() else {
+            return;
+        };
         let st = self.state.borrow();
-        self.main_page
+        ui.main_page
             .update_profiles(&st.profiles, st.selected_profile_id);
         drop(st);
         self.refresh_status();
@@ -592,7 +333,8 @@ impl MainController {
         let selected = st
             .selected_profile_id
             .and_then(|id| st.profiles.iter().find(|p| p.id == id));
-        self.main_page
+        self.view()
+            .main_page
             .update_status(&st.status, selected, now_epoch_secs());
     }
 
@@ -602,7 +344,7 @@ impl MainController {
         let (use_white_icon, use_symbolic_icon) =
             st.desktop_theme.tray_appearance(st.settings.tray_icon);
         let active_name = st.status.profile_name.clone();
-        let visible = self.window.is_visible();
+        let visible = self.visible();
         let selected_id = st.selected_profile_id;
         let items: Vec<TrayProfileItem> = st
             .profiles
@@ -615,7 +357,7 @@ impl MainController {
             .collect();
         drop(st);
 
-        if let Some(handle) = self.tray_handle.borrow().clone() {
+        if let Some(handle) = self.tray_handle.clone() {
             let items_tray = items.clone();
             self.rt_handle.spawn(async move {
                 handle
@@ -653,7 +395,9 @@ impl MainController {
                     st.uptime_timer = None;
                     return glib::ControlFlow::Break;
                 }
-                c.main_page.update_uptime(&st.status, now_epoch_secs());
+                c.view()
+                    .main_page
+                    .update_uptime(&st.status, now_epoch_secs());
                 glib::ControlFlow::Continue
             });
             st.uptime_timer = Some(id);
@@ -705,6 +449,8 @@ impl MainController {
     fn handle_helper_event(self: &Rc<Self>, evt: HelperEvent) {
         match evt {
             HelperEvent::StatusChanged(snapshot) => {
+                let had_prompt = self.active_auth_dialog.borrow().is_some()
+                    || self.active_web_auth_dialog.borrow().is_some();
                 if snapshot.state != ConnectionState::WaitingForBrowserAuth {
                     if let Some(dlg) = self.active_web_auth_dialog.borrow_mut().take() {
                         dlg.force_close();
@@ -718,6 +464,14 @@ impl MainController {
                         | ConnectionState::Error
                 ) {
                     self.dismiss_active_auth_dialog();
+                }
+                // A sign-in can finish in the browser while the GUI is hidden.
+                if had_prompt
+                    && !self.visible()
+                    && self.active_auth_dialog.borrow().is_none()
+                    && self.active_web_auth_dialog.borrow().is_none()
+                {
+                    self.schedule_release();
                 }
                 let (should_notify, state_changed, tray_changed) = {
                     let mut st = self.state.borrow_mut();
@@ -734,9 +488,14 @@ impl MainController {
                     (notify, state_changed, tray_changed)
                 };
                 // Status and byte-count events must not destroy profile rows or open menus.
-                self.main_page
-                    .update_traffic(&snapshot, self.page_is_visible("main"));
+                let changed = self
+                    .history
+                    .borrow_mut()
+                    .update(&snapshot, std::time::Instant::now());
                 self.refresh_status();
+                if changed && self.page_is_visible("main") {
+                    self.view().main_page.refresh_traffic();
+                }
                 if state_changed {
                     self.sync_uptime_timer();
                 }
@@ -771,10 +530,10 @@ impl MainController {
             HelperEvent::WebAuthRequired(url) => {
                 self.dismiss_active_auth_dialog();
                 self.maybe_mark_active_profile_web_sso();
-                self.open_browser_url(&url);
-                if !self.window.is_visible() {
+                if !self.visible() {
                     self.present();
                 }
+                self.open_browser_url(&url);
                 if let Some(prev_dlg) = self.active_web_auth_dialog.borrow_mut().take() {
                     prev_dlg.force_close();
                 }
@@ -782,7 +541,7 @@ impl MainController {
                 let c_copied = Rc::clone(self);
                 let c_cancel = Rc::clone(self);
                 let dlg = present_web_auth_dialog(
-                    &self.window,
+                    &self.view().window,
                     &url,
                     Rc::new(move |u| c_open.open_browser_url(&u)),
                     Rc::new(move || c_copied.show_toast("Sign-in URL copied")),
@@ -792,7 +551,7 @@ impl MainController {
                 );
                 *self.active_web_auth_dialog.borrow_mut() = Some(dlg);
 
-                if self.state.borrow().settings.notifications && !self.window.is_active() {
+                if self.state.borrow().settings.notifications && !self.view().window.is_active() {
                     self.send_notification(
                         "Cat VPN Sign-in Required",
                         "Complete SSO sign-in in your web browser.",
@@ -800,7 +559,7 @@ impl MainController {
                 }
             }
             HelperEvent::AuthPromptRequired(req) => {
-                if !self.window.is_visible() {
+                if !self.visible() {
                     self.present();
                 }
                 let tx = self.helper_tx.clone();
@@ -817,7 +576,7 @@ impl MainController {
 
                 self.dismiss_active_auth_dialog();
                 let dlg = present_auth_dialog(
-                    &self.window,
+                    &self.view().window,
                     req,
                     Rc::new(move |request_id, username, secret, kind, remember| {
                         if remember {
@@ -847,10 +606,12 @@ impl MainController {
                     st.logs.push_back(e);
                 }
                 if self.page_is_visible("logs") {
-                    self.logs_page.set_logs(&st.logs);
+                    if let Some(logs) = self.view().logs.borrow().as_ref() {
+                        logs.set_logs(&st.logs);
+                    }
                 }
-                if self.window.is_visible() {
-                    self.nav_drawer.set_logs_count(st.logs.len());
+                if self.visible() {
+                    self.view().nav_drawer.set_logs_count(st.logs.len());
                 }
             }
             HelperEvent::HelperError(msg) => {
@@ -863,12 +624,22 @@ impl MainController {
                 self.record_log(entry);
             }
             HelperEvent::EnginesLoaded(engines) => {
-                if let Some(ref sp) = *self.active_settings_page.borrow() {
+                if let Some(sp) = self
+                    .ui
+                    .borrow()
+                    .as_ref()
+                    .and_then(|ui| ui.settings.borrow().clone())
+                {
                     sp.update_engines(&engines);
                 }
             }
             HelperEvent::EngineProgress(ev) => {
-                if let Some(ref sp) = *self.active_settings_page.borrow() {
+                if let Some(sp) = self
+                    .ui
+                    .borrow()
+                    .as_ref()
+                    .and_then(|ui| ui.settings.borrow().clone())
+                {
                     sp.append_engine_progress(&ev);
                 }
             }
@@ -883,18 +654,20 @@ impl MainController {
             None
         };
         if self.page_is_visible("logs") {
-            self.logs_page.append_log(&entry, evicted.as_ref());
+            if let Some(logs) = self.view().logs.borrow().as_ref() {
+                logs.append_log(&entry, evicted.as_ref());
+            }
         }
         st.logs.push_back(entry);
-        if self.window.is_visible() {
-            self.nav_drawer.set_logs_count(st.logs.len());
+        if self.visible() {
+            self.view().nav_drawer.set_logs_count(st.logs.len());
         }
     }
 
     fn handle_tray_command(self: &Rc<Self>, cmd: TrayCommand) {
         match cmd {
             TrayCommand::ToggleWindow => {
-                if self.window.is_visible() {
+                if self.visible() {
                     self.hide_to_tray();
                 } else {
                     self.present();
@@ -947,8 +720,7 @@ impl MainController {
             }
         }
         {
-            let mut st = self.state.borrow_mut();
-            st.quitting = true;
+            let st = self.state.borrow();
             if st.status.state.is_active() {
                 let _ = self.helper_tx.try_send(HelperCommand::Disconnect);
             }
@@ -967,17 +739,21 @@ impl MainController {
             Ok(safe_url) => {
                 let fallback = safe_url.clone();
                 let launcher = gtk4::UriLauncher::new(&safe_url);
-                launcher.launch(Some(&self.window), gio::Cancellable::NONE, move |res| {
-                    if let Err(e) = res {
-                        warn!("GtkUriLauncher failed ({e}), falling back to xdg-open");
-                        if let Err(err) = std::process::Command::new("xdg-open")
-                            .arg(&fallback)
-                            .spawn()
-                        {
-                            error!("xdg-open failed: {err}");
+                launcher.launch(
+                    Some(&self.view().window),
+                    gio::Cancellable::NONE,
+                    move |res| {
+                        if let Err(e) = res {
+                            warn!("GtkUriLauncher failed ({e}), falling back to xdg-open");
+                            if let Err(err) = std::process::Command::new("xdg-open")
+                                .arg(&fallback)
+                                .spawn()
+                            {
+                                error!("xdg-open failed: {err}");
+                            }
                         }
-                    }
-                });
+                    },
+                );
             }
             Err(e) => {
                 self.show_toast(&format!("Blocked unsafe auth URL: {e}"));
@@ -1016,27 +792,28 @@ impl MainController {
     }
 
     fn connect_profile(&self, id: Uuid) {
-        let (profile, raw_ovpn) = {
+        let (pname, raw_ovpn, sso_skip_initial_auth, saved_user) = {
             let mut st = self.state.borrow_mut();
             st.selected_profile_id = Some(id);
             st.settings.last_profile_id = Some(id);
             let _ = st.store.save_settings(&st.settings);
 
-            let Some(p) = st.profiles.iter().find(|p| p.id == id).cloned() else {
+            let Some(p) = st.profiles.iter().find(|p| p.id == id) else {
                 self.show_toast("Profile not found");
                 return;
             };
-            let ovpn = st.store.effective_ovpn(&p);
-            (p, ovpn)
+            (
+                p.name.clone(),
+                st.store.effective_ovpn(p),
+                p.openvpn.sso_skip_initial_auth,
+                p.openvpn.username.clone().unwrap_or_default(),
+            )
         };
         self.refresh_ui();
         self.sync_tray();
 
         let helper_tx = self.helper_tx.clone();
-        let pid = profile.id;
-        let pname = profile.name.clone();
-        let sso_skip_initial_auth = profile.openvpn.sso_skip_initial_auth;
-        let saved_user = profile.openvpn.username.clone().unwrap_or_default();
+        let pid = id;
 
         self.rt_handle.spawn(async move {
             let saved_password = load_secret(pid, KIND_PASSWORD).await.unwrap_or_default();
@@ -1071,7 +848,11 @@ impl MainController {
             .build();
 
         let c = Rc::clone(self);
-        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |res| {
+        let ui = self.view();
+        ui.file_dialogs.set(ui.file_dialogs.get() + 1);
+        let parent = ui.window.clone();
+        dialog.open(Some(&parent), gio::Cancellable::NONE, move |res| {
+            ui.file_dialogs.set(ui.file_dialogs.get() - 1);
             let Ok(file) = res else {
                 return;
             };
@@ -1105,12 +886,12 @@ impl MainController {
     }
 
     fn open_profile_form(self: &Rc<Self>, editing: Option<VpnProfile>) {
-        self.split_view.set_show_sidebar(false);
-        self.nav_view.pop_to_tag("main");
+        self.view().split_view.set_show_sidebar(false);
+        self.view().nav_view.pop_to_tag("main");
         let c_save = Rc::clone(self);
         let c_err = Rc::clone(self);
         let page = build_profile_form_page(
-            &self.window,
+            &self.view().window,
             editing,
             &self.rt_handle,
             Rc::new(move |profile, pw_opt, kp_opt| {
@@ -1118,7 +899,7 @@ impl MainController {
             }),
             Rc::new(move |err| c_err.show_toast(&err)),
         );
-        self.nav_view.push(&page);
+        self.view().nav_view.push(&page);
     }
 
     fn save_profile(&self, profile: VpnProfile, pw_opt: Option<String>, kp_opt: Option<String>) {
@@ -1149,7 +930,7 @@ impl MainController {
             }
         });
 
-        self.nav_view.pop();
+        self.view().nav_view.pop();
         self.refresh_ui();
         self.sync_tray();
         self.show_toast(&format!("Saved \"{pname}\""));
@@ -1208,7 +989,7 @@ impl MainController {
                 c.delete_profile(id);
             }
         });
-        dialog.present(Some(&self.window));
+        dialog.present(Some(&self.view().window));
     }
 
     fn delete_profile(&self, id: Uuid) {
@@ -1235,13 +1016,14 @@ impl MainController {
     }
 
     fn go_home(&self) {
-        self.split_view.set_show_sidebar(false);
-        self.nav_view.pop_to_tag("main");
+        self.view().split_view.set_show_sidebar(false);
+        self.view().nav_view.pop_to_tag("main");
     }
 
-    fn open_logs(&self) {
-        self.split_view.set_show_sidebar(false);
+    fn open_logs(self: &Rc<Self>) {
+        self.view().split_view.set_show_sidebar(false);
         if self
+            .view()
             .nav_view
             .visible_page()
             .and_then(|p| p.tag())
@@ -1250,15 +1032,40 @@ impl MainController {
         {
             return;
         }
-        self.nav_view.pop_to_tag("main");
-        self.nav_view.push(&self.logs_page.page);
+        self.view().nav_view.pop_to_tag("main");
+        let ui = self.view();
+        let weak = Rc::downgrade(self);
+        let weak_export = weak.clone();
+        let weak_clear = weak.clone();
+        let logs_page = LogsPage::new(
+            Rc::new(move || {
+                if let Some(c) = weak_export.upgrade() {
+                    c.export_logs();
+                }
+            }),
+            Rc::new(move || {
+                if let Some(c) = weak_clear.upgrade() {
+                    c.clear_logs();
+                }
+            }),
+            Rc::new(move || {
+                if let Some(c) = weak.upgrade() {
+                    c.show_toast("Logs copied to clipboard");
+                }
+            }),
+        );
+        let page = logs_page.page.clone();
+        ui.logs.replace(Some(logs_page));
+        ui.nav_view.push(&page);
     }
 
     fn clear_logs(&self) {
         let mut st = self.state.borrow_mut();
         st.logs.clear();
-        self.logs_page.set_logs(&st.logs);
-        self.nav_drawer.set_logs_count(0);
+        if let Some(logs) = self.view().logs.borrow().as_ref() {
+            logs.set_logs(&st.logs);
+        }
+        self.view().nav_drawer.set_logs_count(0);
     }
 
     fn export_logs(self: &Rc<Self>) {
@@ -1296,7 +1103,11 @@ impl MainController {
             .build();
 
         let c = Rc::clone(self);
-        dialog.save(Some(&self.window), gio::Cancellable::NONE, move |res| {
+        let ui = self.view();
+        ui.file_dialogs.set(ui.file_dialogs.get() + 1);
+        let parent = ui.window.clone();
+        dialog.save(Some(&parent), gio::Cancellable::NONE, move |res| {
+            ui.file_dialogs.set(ui.file_dialogs.get() - 1);
             let Ok(file) = res else {
                 return;
             };
@@ -1368,8 +1179,9 @@ impl MainController {
     }
 
     fn open_settings(self: &Rc<Self>) {
-        self.split_view.set_show_sidebar(false);
+        self.view().split_view.set_show_sidebar(false);
         if self
+            .view()
             .nav_view
             .visible_page()
             .and_then(|p| p.tag())
@@ -1378,19 +1190,22 @@ impl MainController {
         {
             return;
         }
-        self.nav_view.pop_to_tag("main");
+        self.view().nav_view.pop_to_tag("main");
 
         let current = self.state.borrow().settings.clone();
-        let c_save = Rc::clone(self);
+        let c_save = Rc::downgrade(self);
         let tx_refresh = self.helper_tx.clone();
         let tx_install = self.helper_tx.clone();
         let tx_repair = self.helper_tx.clone();
         let tx_uninstall = self.helper_tx.clone();
 
         let sp = SettingsPage::new(
-            &self.window,
+            &self.view().window,
             current,
             Rc::new(move |new_settings| {
+                let Some(c_save) = c_save.upgrade() else {
+                    return;
+                };
                 let mut st = c_save.state.borrow_mut();
                 let tray_color_changed = st.desktop_theme.tray_appearance(st.settings.tray_icon)
                     != st.desktop_theme.tray_appearance(new_settings.tray_icon);
@@ -1420,8 +1235,8 @@ impl MainController {
             },
         );
         let nav_page = sp.page.clone();
-        *self.active_settings_page.borrow_mut() = Some(sp);
-        self.nav_view.push(&nav_page);
+        self.view().settings.replace(Some(Rc::new(sp)));
+        self.view().nav_view.push(&nav_page);
         let _ = self.helper_tx.try_send(HelperCommand::ListEngines);
     }
 
@@ -1435,6 +1250,6 @@ impl MainController {
             )
             .license_type(gtk4::License::MitX11)
             .build();
-        about.present(Some(&self.window));
+        about.present(Some(&self.view().window));
     }
 }

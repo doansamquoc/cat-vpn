@@ -36,6 +36,7 @@ impl LogsPage {
         toolbar_view.add_top_bar(&header);
 
         let buffer = gtk4::TextBuffer::new(None);
+        buffer.set_enable_undo(false);
         let text_view = gtk4::TextView::builder()
             .buffer(&buffer)
             .editable(false)

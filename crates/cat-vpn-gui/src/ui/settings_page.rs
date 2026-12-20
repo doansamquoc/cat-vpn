@@ -26,12 +26,11 @@ struct ProgressDialogWidgets {
     close_btn: gtk4::Button,
 }
 
-#[derive(Clone)]
 pub struct SettingsPage {
     pub page: adw::NavigationPage,
     window: gtk4::ApplicationWindow,
     engines_group: adw::PreferencesGroup,
-    engine_rows: Rc<RefCell<Vec<adw::ActionRow>>>,
+    engine_rows: RefCell<Vec<adw::ActionRow>>,
     engine_cbs: EngineActionCallbacks,
     progress_dlg: Rc<RefCell<Option<ProgressDialogWidgets>>>,
 }
@@ -201,13 +200,13 @@ impl SettingsPage {
             page,
             window: window.clone(),
             engines_group,
-            engine_rows: Rc::new(RefCell::new(vec![loading_row])),
+            engine_rows: RefCell::new(vec![loading_row]),
             engine_cbs,
             progress_dlg: Rc::new(RefCell::new(None)),
         }
     }
 
-    pub fn update_engines(&self, engines: &[EngineStatusInfo]) {
+    pub fn update_engines(self: &Rc<Self>, engines: &[EngineStatusInfo]) {
         {
             let mut old = self.engine_rows.borrow_mut();
             for row in old.drain(..) {
@@ -256,10 +255,13 @@ impl SettingsPage {
                         .css_classes(["flat"])
                         .build();
                     {
-                        let page_c = self.clone();
+                        let page = Rc::downgrade(self);
                         let id_c = eid.clone();
                         let name_c = eng.manifest.display_name.clone();
                         repair_btn.connect_clicked(move |_| {
+                            let Some(page_c) = page.upgrade() else {
+                                return;
+                            };
                             page_c.open_progress_dialog(&format!("Repairing {name_c}…"));
                             (page_c.engine_cbs.on_repair)(id_c.clone());
                         });
@@ -271,10 +273,13 @@ impl SettingsPage {
                         .css_classes(["flat", "error"])
                         .build();
                     {
-                        let page_c = self.clone();
+                        let page = Rc::downgrade(self);
                         let id_c = eid.clone();
                         let name_c = eng.manifest.display_name.clone();
                         uninstall_btn.connect_clicked(move |_| {
+                            let Some(page_c) = page.upgrade() else {
+                                return;
+                            };
                             page_c.confirm_uninstall(&id_c, &name_c);
                         });
                     }
@@ -292,11 +297,14 @@ impl SettingsPage {
                         .css_classes(["suggested-action"])
                         .build();
                     {
-                        let page_c = self.clone();
+                        let page = Rc::downgrade(self);
                         let id_c = eid.clone();
                         let name_c = eng.manifest.display_name.clone();
                         let is_broken = matches!(eng.state, EngineInstallState::Broken { .. });
                         install_btn.connect_clicked(move |_| {
+                            let Some(page_c) = page.upgrade() else {
+                                return;
+                            };
                             if is_broken {
                                 page_c.open_progress_dialog(&format!("Repairing {name_c}…"));
                                 (page_c.engine_cbs.on_repair)(id_c.clone());
@@ -316,7 +324,7 @@ impl SettingsPage {
         }
     }
 
-    fn confirm_uninstall(&self, engine_id: &str, display_name: &str) {
+    fn confirm_uninstall(self: &Rc<Self>, engine_id: &str, display_name: &str) {
         let dialog = adw::AlertDialog::builder()
             .heading(format!("Uninstall {display_name}?"))
             .body("This will purge the package, remove configuration files, and clean runtime references.")
@@ -326,11 +334,14 @@ impl SettingsPage {
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
 
-        let page_c = self.clone();
+        let page = Rc::downgrade(self);
         let eid = engine_id.to_string();
         let dname = display_name.to_string();
         dialog.connect_response(None, move |_, resp| {
             if resp == "uninstall" {
+                let Some(page_c) = page.upgrade() else {
+                    return;
+                };
                 page_c.open_progress_dialog(&format!("Uninstalling {dname}…"));
                 (page_c.engine_cbs.on_uninstall)(eid.clone());
             }
@@ -370,6 +381,7 @@ impl SettingsPage {
         vbox.append(&top_row);
 
         let buffer = gtk4::TextBuffer::new(None);
+        buffer.set_enable_undo(false);
         let text_view = gtk4::TextView::builder()
             .buffer(&buffer)
             .editable(false)
@@ -391,11 +403,17 @@ impl SettingsPage {
             .halign(gtk4::Align::End)
             .build();
         {
-            let dlg_c = dialog.clone();
-            let slot_c = Rc::clone(&self.progress_dlg);
+            let dlg = dialog.downgrade();
             close_btn.connect_clicked(move |_| {
-                *slot_c.borrow_mut() = None;
-                dlg_c.force_close();
+                if let Some(dlg) = dlg.upgrade() {
+                    dlg.force_close();
+                }
+            });
+            let slot = Rc::downgrade(&self.progress_dlg);
+            dialog.connect_closed(move |dialog| {
+                if let Some(slot) = slot.upgrade() {
+                    slot.borrow_mut().take_if(|w| w.dialog == *dialog);
+                }
             });
         }
         vbox.append(&close_btn);
@@ -413,6 +431,10 @@ impl SettingsPage {
         });
     }
 
+    pub fn has_progress_dialog(&self) -> bool {
+        self.progress_dlg.borrow().is_some()
+    }
+
     pub fn append_engine_progress(&self, ev: &EngineProgressEvent) {
         let guard = self.progress_dlg.borrow();
         let Some(ref w) = *guard else {
@@ -420,6 +442,13 @@ impl SettingsPage {
         };
         let mut end = w.buffer.end_iter();
         w.buffer.insert(&mut end, &format!("{}\n", ev.line));
+        // Keep the most recent 500 lines, even during a verbose package repair.
+        let excess = w.buffer.line_count() - 501;
+        if excess > 0 {
+            if let Some(mut cut) = w.buffer.iter_at_line(excess) {
+                w.buffer.delete(&mut w.buffer.start_iter(), &mut cut);
+            }
+        }
         let mut end2 = w.buffer.end_iter();
         w.text_view.scroll_to_iter(&mut end2, 0.0, false, 0.0, 1.0);
 

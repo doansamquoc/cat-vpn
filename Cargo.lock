@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "cat-vpn-core"
-version = "0.1.0-beta.202612191200"
+version = "0.1.0-beta.202612201055"
 dependencies = [
  "dirs",
  "serde",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "cat-vpn-gui"
-version = "0.1.0-beta.202612191200"
+version = "0.1.0-beta.202612201055"
 dependencies = [
  "async-channel",
  "cat-vpn-core",
@@ -279,6 +279,7 @@ dependencies = [
  "gtk4",
  "ksni",
  "libadwaita",
+ "libc",
  "oo7",
  "serde",
  "serde_json",
@@ -292,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "cat-vpn-helper"
-version = "0.1.0-beta.202612191200"
+version = "0.1.0-beta.202612201055"
 dependencies = [
  "base64",
  "cat-vpn-core",

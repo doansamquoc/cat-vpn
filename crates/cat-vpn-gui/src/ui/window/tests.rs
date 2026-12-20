@@ -1,0 +1,227 @@
+use super::*;
+use cat_vpn_core::{AuthPromptRequest, EngineInstallState, EngineStatusInfo, ThemePreference};
+
+// Run on one GTK thread, without the privileged service or any user profiles.
+fn settle() {
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+    while std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn tracked_widgets(widget: &gtk4::Widget) -> Vec<glib::WeakRef<gtk4::Widget>> {
+    let mut refs = vec![widget.downgrade()];
+    let mut child = widget.first_child();
+    while let Some(node) = child {
+        refs.extend(tracked_widgets(&node));
+        child = node.next_sibling();
+    }
+    refs
+}
+
+#[test]
+#[ignore = "requires a graphical session or xvfb-run and dbus-run-session"]
+fn tray_releases_windows_preserves_session_and_protects_input() {
+    adw::init().unwrap();
+    gtk4::Settings::default()
+        .unwrap()
+        .set_gtk_enable_animations(false);
+    let app = adw::Application::builder()
+        .application_id("io.github.catvpn.WindowTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let temp = std::env::temp_dir().join(format!("cat-vpn-window-{}", Uuid::new_v4()));
+    let store = ProfileStore::new_with_dirs(temp.join("data"), temp.join("config")).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (tx, commands) = async_channel::unbounded();
+    let (events, rx) = async_channel::unbounded();
+    let (tray, tray_rx) = async_channel::unbounded();
+    let ctrl = MainController::new(
+        &app,
+        store,
+        tx,
+        rx,
+        tray_rx,
+        None,
+        async_channel::unbounded().1,
+        None,
+        async_channel::unbounded().1,
+        runtime.handle().clone(),
+    );
+    ctrl.state.borrow_mut().settings.notifications = false;
+    let mut status = StatusSnapshot {
+        state: ConnectionState::Connected,
+        profile_id: Some("test".into()),
+        connected_since_epoch: Some(now_epoch_secs()),
+        ..Default::default()
+    };
+    ctrl.present();
+    for theme in [ThemePreference::Light, ThemePreference::Dark] {
+        apply_theme(theme, None);
+        events
+            .try_send(HelperEvent::StatusChanged(status.clone()))
+            .unwrap();
+        settle();
+        assert!(ctrl.state.borrow().uptime_timer.is_some());
+        let old_window = ctrl.view().window.downgrade();
+        let old_page = ctrl.view().main_page.page.downgrade();
+        ctrl.view().window.close();
+        settle();
+        assert!(ctrl.ui.borrow().is_none());
+        assert!(ctrl.state.borrow().uptime_timer.is_none());
+        assert!(old_window.upgrade().is_none());
+        assert!(old_page.upgrade().is_none());
+        status.bytes_in += 1024;
+        events
+            .try_send(HelperEvent::StatusChanged(status.clone()))
+            .unwrap();
+        events
+            .try_send(HelperEvent::LogReceived(LogEntry {
+                timestamp_secs: 0,
+                level: "INFO".into(),
+                message: "test".into(),
+            }))
+            .unwrap();
+        settle();
+        assert_eq!(ctrl.state.borrow().status, status);
+        assert!(ctrl.ui.borrow().is_none());
+        tray.try_send(TrayCommand::ToggleWindow).unwrap();
+        settle();
+        assert!(ctrl.page_is_visible("main"));
+        assert!(ctrl.state.borrow().uptime_timer.is_some());
+        assert!(commands.is_empty());
+    }
+    assert_eq!(ctrl.state.borrow().logs.len(), 2);
+    ctrl.open_logs();
+    settle();
+    ctrl.hide_to_tray();
+    settle();
+    assert!(ctrl.ui.borrow().is_none());
+    ctrl.present();
+    settle();
+    assert!(ctrl.page_is_visible("logs"));
+    ctrl.go_home();
+    settle();
+    assert!(ctrl.view().logs.borrow().is_none());
+
+    ctrl.open_settings();
+    settle();
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(HelperCommand::ListEngines)
+    ));
+    let engines = cat_vpn_core::builtin_engines()
+        .into_iter()
+        .map(|manifest| EngineStatusInfo {
+            manifest,
+            state: EngineInstallState::NotInstalled,
+        })
+        .collect();
+    ctrl.handle_helper_event(HelperEvent::EnginesLoaded(engines));
+    let old_settings = ctrl
+        .view()
+        .settings
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .page
+        .downgrade();
+    ctrl.hide_to_tray();
+    settle();
+    assert!(old_settings.upgrade().is_none());
+    ctrl.present();
+    settle();
+    assert!(ctrl.page_is_visible("settings"));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(HelperCommand::ListEngines)
+    ));
+    ctrl.go_home();
+    settle();
+    assert!(ctrl.view().settings.borrow().is_none());
+
+    ctrl.open_profile_form(None);
+    settle();
+    let form = ctrl.view().nav_view.visible_page().unwrap().downgrade();
+    let refs = tracked_widgets(form.upgrade().unwrap().upcast_ref());
+    ctrl.hide_to_tray();
+    settle();
+    ctrl.present();
+    assert_eq!(form.upgrade(), ctrl.view().nav_view.visible_page());
+    ctrl.go_home();
+    settle();
+    assert!(form.upgrade().is_none());
+    assert!(
+        refs.iter().all(|r| r.upgrade().is_none()),
+        "the old form retained child widgets"
+    );
+    ctrl.hide_to_tray();
+    ctrl.present();
+    settle();
+    assert!(
+        ctrl.visible(),
+        "rapid reactivation must cancel pending release"
+    );
+
+    for kind in [
+        AuthPromptKind::UserPass,
+        AuthPromptKind::OtpChallenge,
+        AuthPromptKind::PrivateKeyPassphrase,
+    ] {
+        ctrl.hide_to_tray();
+        settle();
+        assert!(ctrl.ui.borrow().is_none());
+        ctrl.handle_helper_event(HelperEvent::AuthPromptRequired(AuthPromptRequest {
+            request_id: "test".into(),
+            kind,
+            prompt: String::new(),
+            echo: false,
+            username_prefill: None,
+            state_id: None,
+            can_skip_for_sso: true,
+            failed_previous: false,
+        }));
+        assert!(ctrl.visible());
+        ctrl.hide_to_tray();
+        settle();
+        assert!(ctrl.ui.borrow().is_some());
+        ctrl.present();
+        ctrl.handle_helper_event(HelperEvent::StatusChanged(status.clone()));
+        settle();
+        assert!(
+            commands.is_empty(),
+            "rebuilding must not disconnect the VPN"
+        );
+    }
+    // A non-HTTP fixture exercises the browser prompt without opening a browser.
+    ctrl.hide_to_tray();
+    settle();
+    ctrl.handle_helper_event(HelperEvent::WebAuthRequired("test:offline".into()));
+    assert!(ctrl.visible());
+    let sign_in = ctrl
+        .active_web_auth_dialog
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .downgrade();
+    ctrl.hide_to_tray();
+    settle();
+    assert!(sign_in.upgrade().is_some());
+    ctrl.handle_helper_event(HelperEvent::StatusChanged(status));
+    settle();
+    assert!(sign_in.upgrade().is_none());
+    assert!(ctrl.ui.borrow().is_none());
+    ctrl.present();
+    assert!(commands.is_empty());
+
+    ctrl.quit_app();
+    assert!(matches!(commands.try_recv(), Ok(HelperCommand::Disconnect)));
+    ctrl.view().window.destroy();
+    std::fs::remove_dir_all(temp).unwrap();
+}

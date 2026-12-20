@@ -26,7 +26,9 @@ pub fn run() -> gtk4::glib::ExitCode {
     let rt_handle = rt.handle().clone();
 
     let (helper_cmd_tx, helper_cmd_rx) = async_channel::unbounded::<HelperCommand>();
-    let (helper_evt_tx, helper_evt_rx) = async_channel::unbounded::<HelperEvent>();
+    // The bridge awaits sends. Apply backpressure during log bursts instead of
+    // queueing unlimited strings while GTK is busy rebuilding a window.
+    let (helper_evt_tx, helper_evt_rx) = async_channel::bounded::<HelperEvent>(256);
     let (tray_cmd_tx, tray_cmd_rx) = async_channel::unbounded::<TrayCommand>();
     let (menu_cmd_tx, menu_cmd_rx) = async_channel::unbounded::<GlobalMenuCommand>();
     let (theme_tx, theme_rx) = async_channel::unbounded::<DesktopTheme>();

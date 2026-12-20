@@ -95,8 +95,13 @@ pub fn present_auth_dialog(
     if req.echo && req.kind == AuthPromptKind::OtpChallenge {
         let row = adw::EntryRow::builder().title("Verification Code").build();
         list.append(&row);
-        let row_clone = row.clone();
-        secret_getter = Rc::new(move || row_clone.text().to_string());
+        let row_clone = row.downgrade();
+        secret_getter = Rc::new(move || {
+            row_clone
+                .upgrade()
+                .map(|r| r.text().to_string())
+                .unwrap_or_default()
+        });
         secret_entry_for_enter = Some(row.upcast());
     } else {
         let field_title = match req.kind {
@@ -106,8 +111,13 @@ pub fn present_auth_dialog(
         };
         let row = adw::PasswordEntryRow::builder().title(field_title).build();
         list.append(&row);
-        let row_clone = row.clone();
-        secret_getter = Rc::new(move || row_clone.text().to_string());
+        let row_clone = row.downgrade();
+        secret_getter = Rc::new(move || {
+            row_clone
+                .upgrade()
+                .map(|r| r.text().to_string())
+                .unwrap_or_default()
+        });
         secret_entry_for_enter = Some(row.upcast());
     }
 
@@ -135,7 +145,7 @@ pub fn present_auth_dialog(
             .css_classes(["flat"])
             .halign(gtk4::Align::Start)
             .build();
-        let dlg_c = dialog.clone();
+        let dlg_c = dialog.downgrade();
         let sub_c = Rc::clone(&submitted);
         let on_sub_c = Rc::clone(&on_submit);
         let req_id_c = req.request_id.clone();
@@ -148,7 +158,9 @@ pub fn present_auth_dialog(
                 AuthPromptKind::UserPass,
                 false,
             );
-            dlg_c.force_close();
+            if let Some(dialog) = dlg_c.upgrade() {
+                dialog.force_close();
+            }
         });
         vbox.append(&sso_btn);
     }
@@ -177,7 +189,7 @@ pub fn present_auth_dialog(
     dialog.set_child(Some(&vbox));
 
     let do_submit = {
-        let dlg_c = dialog.clone();
+        let dlg_c = dialog.downgrade();
         let sub_c = Rc::clone(&submitted);
         let on_sub_c = Rc::clone(&on_submit);
         let req_id = req.request_id.clone();
@@ -195,7 +207,9 @@ pub fn present_auth_dialog(
             let secret = getter_c();
             let remember = rem_c.as_ref().is_some_and(|c| c.is_active());
             on_sub_c(req_id.clone(), username, secret, kind, remember);
-            dlg_c.force_close();
+            if let Some(dialog) = dlg_c.upgrade() {
+                dialog.force_close();
+            }
         })
     };
 
@@ -214,9 +228,11 @@ pub fn present_auth_dialog(
     }
 
     {
-        let dlg_c = dialog.clone();
+        let dlg_c = dialog.downgrade();
         cancel_btn.connect_clicked(move |_| {
-            dlg_c.close();
+            if let Some(dialog) = dlg_c.upgrade() {
+                dialog.close();
+            }
         });
     }
 
@@ -317,7 +333,12 @@ pub fn present_web_auth_dialog(
         .build();
     vbox.append(&cancel_btn);
 
-    dialog.set_child(Some(&vbox));
+    let content = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&vbox)
+        .build();
+    dialog.set_child(Some(&content));
 
     {
         let entry_c = url_entry.clone();
@@ -337,11 +358,13 @@ pub fn present_web_auth_dialog(
     }
 
     {
-        let dlg_c = dialog.clone();
+        let dlg_c = dialog.downgrade();
         let on_cancel_c = Rc::clone(&on_cancel_connection);
         cancel_btn.connect_clicked(move |_| {
             on_cancel_c();
-            dlg_c.force_close();
+            if let Some(dialog) = dlg_c.upgrade() {
+                dialog.force_close();
+            }
         });
     }
 

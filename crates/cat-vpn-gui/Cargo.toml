@@ -28,6 +28,9 @@ ksni.workspace = true
 oo7.workspace = true
 x11rb.workspace = true
 
+[target.'cfg(target_env = "gnu")'.dependencies]
+libc.workspace = true
+
 [package.metadata.deb]
 name = "cat-vpn"
 maintainer = "Cat VPN Contributors <dev@cat-vpn.local>"

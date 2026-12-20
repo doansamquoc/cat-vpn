@@ -15,7 +15,7 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 - Connection logs with copy, export, and clear actions.
 - VPN engine management with package installation, repair, and removal through system authorization.
 - System, light, and dark appearance options, with native window decoration and global menu integration on supported desktops.
-- Close-to-tray behavior, desktop notifications, startup connection, and login autostart options. UI updates are suspended when hidden to reduce background resource use.
+- Close-to-tray behavior, desktop notifications, startup connection, and login autostart options. Cat VPN releases the window when possible and keeps the VPN session and recent traffic samples in memory.
 - Tray Icon Appearance offers Auto, White, and Black. Auto uses Plasma Style colors or supported GNOME AppIndicator symbolic icons when available, with the desktop color scheme as a fallback. Choose a fixed color for custom or translucent panels when needed.
 
 ## Supported VPN Engines
@@ -50,6 +50,12 @@ cat-vpn
 5. Click **Disconnect** to end the connection. With **Minimize to System Tray** enabled, closing the window keeps the VPN connected.
 
 Open **Settings** to manage the installed VPN engines, appearance, notifications, and startup behavior.
+
+### Memory use in the system tray
+
+Closing Home, Connection Logs, or Settings to the tray normally frees the GTK window. Reopening it rebuilds the last page and may take a little longer. Cat VPN keeps unfinished profile edits, authentication prompts, file pickers, and package operations alive. It stores up to 2,000 connection log entries and 30 recent traffic samples in the desktop session. The package progress dialog shows the latest 500 lines.
+
+When an X display is available, Cat VPN selects Cairo in VirtualBox or when `LIBGL_ALWAYS_SOFTWARE=1`. On GTK 4.14 the automatic fallback also skips GL and Vulkan initialization unless `GDK_DEBUG` is already set. An explicit `GSK_RENDERER` takes precedence. Other desktops keep their GTK defaults.
 
 ## Build from Source
 
@@ -99,6 +105,15 @@ dist/               Generated Debian packages
 ```
 
 The GUI runs in the desktop session. A system D-Bus service performs privileged VPN operations after PolicyKit authorization. The OpenVPN backend uses the management interface for authentication, connection state, and traffic statistics.
+
+The session controller in `crates/cat-vpn-gui/src/ui/window.rs` owns the event listeners and connection state. Its optional `WindowUi` in `ui/window/view.rs` owns the GTK widgets. The traffic sampler in `traffic_history.rs` runs on status events independently of the chart.
+
+Run the window lifecycle test on a virtual display with `xvfb`, `xauth`, and `dbus-run-session` installed. The test uses temporary profiles and simulated helper events.
+
+```sh
+GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- \
+  cargo test -p cat-vpn-gui tray_releases -- --ignored
+```
 
 ## Configuration and Troubleshooting
 

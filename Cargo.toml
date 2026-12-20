@@ -7,12 +7,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-beta.202612191200"
+version = "0.1.0-beta.202612201055"
 edition = "2021"
 license = "MIT"
 authors = ["Cat VPN Contributors"]
 
 [workspace.dependencies]
+libc = "0.2"
 cat-vpn-core = { path = "crates/cat-vpn-core" }
 tokio = { version = "1", features = ["rt", "net", "io-util", "process", "sync", "time", "macros", "signal"] }
 zbus = { version = "4", default-features = false, features = ["tokio"] }

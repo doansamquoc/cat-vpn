@@ -169,7 +169,7 @@ pub fn build_profile_form_page(
     let tls_pem = Rc::new(RefCell::new(base_profile.openvpn.tls_key_pem.clone()));
 
     let certs_group = adw::PreferencesGroup::builder()
-        .title("Certificates & TLS")
+        .title("Certificates &amp; TLS")
         .build();
 
     let ca_row = create_file_picker_row(window, "CA Certificate", ca_pem.clone(), &on_error);
@@ -263,7 +263,7 @@ pub fn build_profile_form_page(
 
     // Visibility sync helper for AuthMode & TlsKeyMode
     let sync_visibility = {
-        let auth_mode_row = auth_mode_row.clone();
+        let auth_mode_row = auth_mode_row.downgrade();
         let aws_saml_row = aws_saml_row.clone();
         let sso_skip_row = sso_skip_row.clone();
         let username_row = username_row.clone();
@@ -271,10 +271,15 @@ pub fn build_profile_form_page(
         let cert_row = cert_row.clone();
         let key_row = key_row.clone();
         let key_pass_row = key_pass_row.clone();
-        let tls_mode_row = tls_mode_row.clone();
+        let tls_mode_row = tls_mode_row.downgrade();
         let tls_key_row = tls_key_row.clone();
         let tls_dir_row = tls_dir_row.clone();
         move || {
+            let (Some(auth_mode_row), Some(tls_mode_row)) =
+                (auth_mode_row.upgrade(), tls_mode_row.upgrade())
+            else {
+                return;
+            };
             let mode = AuthMode::from_index(auth_mode_row.selected());
             let is_web_auth = mode == AuthMode::WebAuthSaml;
             aws_saml_row.set_visible(is_web_auth);

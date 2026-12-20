@@ -1,10 +1,11 @@
+use crate::traffic_history::TrafficHistory;
 use crate::ui::traffic_chart::TrafficChart;
 use cat_vpn_core::{ConnectionState, StatusSnapshot, VpnProfile};
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use uuid::Uuid;
 
@@ -36,7 +37,9 @@ pub struct MainPage {
     ip_value: gtk4::Label,
     uptime_value: gtk4::Label,
     traffic_value: gtk4::Label,
-    traffic_chart: TrafficChart,
+    hero_card: gtk4::Box,
+    traffic_chart: OnceCell<TrafficChart>,
+    history: Rc<RefCell<TrafficHistory>>,
     primary_btn: gtk4::Button,
     profiles_group: adw::PreferencesGroup,
     profiles_rows: Rc<RefCell<Vec<adw::ActionRow>>>,
@@ -46,7 +49,7 @@ pub struct MainPage {
 }
 
 impl MainPage {
-    pub fn new(callbacks: MainPageCallbacks) -> Self {
+    pub fn new(callbacks: MainPageCallbacks, history: Rc<RefCell<TrafficHistory>>) -> Self {
         let root_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(10)
@@ -155,9 +158,6 @@ impl MainPage {
         metrics_box.append(&traffic_col);
         hero_card.append(&metrics_box);
 
-        let traffic_chart = TrafficChart::new();
-        hero_card.append(traffic_chart.widget());
-
         let primary_btn = gtk4::Button::builder()
             .label("Connect")
             .css_classes(["suggested-action", "pill"])
@@ -242,7 +242,9 @@ impl MainPage {
             ip_value,
             uptime_value,
             traffic_value,
-            traffic_chart,
+            hero_card,
+            traffic_chart: OnceCell::new(),
+            history,
             primary_btn,
             profiles_group,
             profiles_rows: Rc::new(RefCell::new(Vec::new())),
@@ -406,12 +408,10 @@ impl MainPage {
             .build()
     }
 
-    pub fn update_traffic(&self, snapshot: &StatusSnapshot, render: bool) {
-        self.traffic_chart.update(snapshot, render);
-    }
-
     pub fn refresh_traffic(&self) {
-        self.traffic_chart.refresh();
+        if let Some(chart) = self.traffic_chart.get() {
+            chart.refresh();
+        }
     }
 
     pub fn update_uptime(&self, snapshot: &StatusSnapshot, now_epoch: u64) {
@@ -474,7 +474,17 @@ impl MainPage {
 
         let show_metrics = snapshot.state == ConnectionState::Connected;
         self.metrics_box.set_visible(show_metrics);
-        self.traffic_chart.widget().set_visible(show_metrics);
+        if show_metrics {
+            self.traffic_chart.get_or_init(|| {
+                let chart = TrafficChart::new(self.history.clone());
+                self.hero_card
+                    .insert_child_after(chart.widget(), Some(&self.metrics_box));
+                chart
+            });
+        }
+        if let Some(chart) = self.traffic_chart.get() {
+            chart.widget().set_visible(show_metrics);
+        }
         if show_metrics {
             let ip = snapshot.vpn_ip.as_deref().unwrap_or("Assigned");
             if self.ip_value.text() != ip {
