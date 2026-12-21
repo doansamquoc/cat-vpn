@@ -2,9 +2,9 @@
   <img src="./assets/icons/icon.svg" alt="Cat VPN" width="200" />
 </p>
 
-# Cat VPN
+# Cat VPN (cat-vpn)
 
-Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides a convenient desktop interface for connecting to VPN profiles and managing VPN engines without using the terminal for everyday operations.
+Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides a convenient desktop interface for connecting to VPN profiles and managing VPN engines without using the terminal for everyday operations. Built with Rust and GTK4, it supports OpenVPN and WireGuard, including browser-based AWS Client VPN authentication.
 
 ## Features
 
