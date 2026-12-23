@@ -1,3 +1,4 @@
+use crate::protocol::VpnProtocol;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -86,13 +87,21 @@ pub struct EngineStatusInfo {
 
 /// Returns all built-in VPN engine manifests supported by Cat VPN.
 pub fn builtin_engines() -> Vec<EngineManifest> {
-    vec![
-        EngineManifest {
-            id: "openvpn".into(),
-            display_name: "OpenVPN".into(),
+    VpnProtocol::all_supported()
+        .iter()
+        .copied()
+        .map(engine_manifest)
+        .collect()
+}
+
+fn engine_manifest(protocol: VpnProtocol) -> EngineManifest {
+    match protocol {
+        VpnProtocol::OpenVpn => EngineManifest {
+            id: protocol.id().into(),
+            display_name: protocol.display_name().into(),
             description: "OpenVPN 2.6+ engine supporting WEB_AUTH/SAML, OTP, mTLS, and User/Pass."
                 .into(),
-            implemented: true,
+            implemented: protocol.capabilities().implemented,
             binaries: vec!["/usr/sbin/openvpn".into(), "/usr/bin/openvpn".into()],
             source: PackageSource::SystemPackages {
                 apt: vec!["openvpn".into()],
@@ -101,13 +110,13 @@ pub fn builtin_engines() -> Vec<EngineManifest> {
                 version_constraint: Some(">= 2.6".into()),
             },
         },
-        EngineManifest {
-            id: "wireguard".into(),
-            display_name: "WireGuard".into(),
+        VpnProtocol::WireGuard => EngineManifest {
+            id: protocol.id().into(),
+            display_name: protocol.display_name().into(),
             description:
                 "WireGuard kernel VPN engine with built-in routing, DNS, and handshake monitoring."
                     .into(),
-            implemented: true,
+            implemented: protocol.capabilities().implemented,
             binaries: vec!["/usr/bin/wg".into(), "/usr/sbin/wg".into()],
             source: PackageSource::SystemPackages {
                 apt: vec!["wireguard-tools".into(), "iproute2".into()],
@@ -116,11 +125,11 @@ pub fn builtin_engines() -> Vec<EngineManifest> {
                 version_constraint: None,
             },
         },
-    ]
+    }
 }
 
 pub fn find_engine(id: &str) -> Option<EngineManifest> {
-    builtin_engines().into_iter().find(|e| e.id == id)
+    VpnProtocol::from_id(id).map(engine_manifest)
 }
 
 #[cfg(test)]

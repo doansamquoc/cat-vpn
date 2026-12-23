@@ -1,4 +1,4 @@
-use crate::ovpn::{generate_ovpn, parse_ovpn_summary};
+use crate::ovpn::parse_ovpn_summary;
 use crate::profile::{now_epoch_secs, AppSettings, ProfileSource, ProtocolConfig, VpnProfile};
 use crate::protocol::AuthMode;
 use crate::wireguard::generate_wg_conf;
@@ -178,14 +178,7 @@ impl ProfileStore {
         let Some(ovpn) = profile.openvpn() else {
             return String::new();
         };
-        if profile.source == ProfileSource::ImportedFile {
-            if let Some(ref raw) = ovpn.raw_ovpn {
-                if !raw.trim().is_empty() {
-                    return raw.clone();
-                }
-            }
-        }
-        generate_ovpn(ovpn)
+        ovpn.effective_config(profile.source)
     }
 
     pub fn load_settings(&self) -> Result<AppSettings, StoreError> {

@@ -24,18 +24,11 @@ pub struct ProtocolCapabilities {
 
 impl VpnProtocol {
     pub fn id(self) -> &'static str {
-        match self {
-            Self::OpenVpn => "openvpn",
-            Self::WireGuard => "wireguard",
-        }
+        self.capabilities().engine_id
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "openvpn" => Some(Self::OpenVpn),
-            "wireguard" => Some(Self::WireGuard),
-            _ => None,
-        }
+        Self::all_supported().iter().copied().find(|p| p.id() == id)
     }
 
     pub fn display_name(&self) -> &'static str {
@@ -46,17 +39,17 @@ impl VpnProtocol {
     }
 
     pub fn from_index(idx: u32) -> Self {
-        match idx {
-            1 => Self::WireGuard,
-            _ => Self::OpenVpn,
-        }
+        Self::all_supported()
+            .get(idx as usize)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub fn to_index(self) -> u32 {
-        match self {
-            Self::OpenVpn => 0,
-            Self::WireGuard => 1,
-        }
+        Self::all_supported()
+            .iter()
+            .position(|p| *p == self)
+            .expect("protocol missing from catalog") as u32
     }
 
     pub fn all_supported() -> &'static [VpnProtocol] {

@@ -12,7 +12,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct MainPageCallbacks {
     pub on_open_drawer: Rc<dyn Fn()>,
-    pub on_import_ovpn: Rc<dyn Fn()>,
+    pub on_import_profile: Rc<dyn Fn()>,
     pub on_add_manual: Rc<dyn Fn()>,
     pub on_open_logs: Rc<dyn Fn()>,
     pub on_open_settings: Rc<dyn Fn()>,
@@ -190,7 +190,7 @@ impl MainPage {
         let empty_status = adw::StatusPage::builder()
             .icon_name("network-vpn-symbolic")
             .title("No VPN Profiles")
-            .description("Import an .ovpn or .conf profile, or add one manually.")
+            .description("Import a VPN profile or add one manually.")
             .vexpand(true)
             .margin_start(14)
             .margin_end(14)
@@ -212,7 +212,7 @@ impl MainPage {
             .css_classes(["pill"])
             .build();
         {
-            let cb = Rc::clone(&callbacks.on_import_ovpn);
+            let cb = Rc::clone(&callbacks.on_import_profile);
             empty_import_btn.connect_clicked(move |_| cb());
         }
         {
@@ -257,7 +257,7 @@ impl MainPage {
     pub fn bind_window_actions(&self, window: &gtk4::ApplicationWindow) {
         let import_act = gio::SimpleAction::new("import-ovpn", None);
         {
-            let cb = Rc::clone(&self.callbacks.on_import_ovpn);
+            let cb = Rc::clone(&self.callbacks.on_import_profile);
             import_act.connect_activate(move |_, _| cb());
         }
         let add_act = gio::SimpleAction::new("add-manual", None);

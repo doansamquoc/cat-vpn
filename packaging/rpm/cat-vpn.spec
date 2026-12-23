@@ -17,7 +17,7 @@ Requires:       libadwaita >= 1.5
 Requires:       librsvg2
 Requires:       polkit
 Requires:       xdg-utils
-Recommends:     openvpn >= 2.6
+Suggests:       openvpn >= 2.6
 Suggests:       wireguard-tools
 Suggests:       iproute
 

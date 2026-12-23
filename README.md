@@ -8,7 +8,7 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 
 ## Features
 
-- Import `.ovpn` configuration files or create profiles manually.
+- Import OpenVPN `.ovpn` files and WireGuard `.conf` files or create profiles manually.
 - Manage multiple VPN profiles and connect from the main window or system tray.
 - OpenVPN authentication with username and password, client certificates, one-time passwords (OTP), and browser-based WEB_AUTH/SAML sign-in, including AWS Client VPN flows.
 - Live connection status, VPN IP, connection duration, traffic totals, and download/upload speed charts.
@@ -24,6 +24,15 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 | --- | --- |
 | OpenVPN 2.6+ | Supported |
 | WireGuard | Supported (built-in routing, DNS, and handshake watchdog) |
+
+### Adding an engine
+
+Cat VPN manages system-installed engines. The helper resolves an engine ID to a built-in package manifest and installs the corresponding distribution packages. The session manager selects a backend for the profile's protocol. The window, tray and notifications consume the same connection events for every backend.
+
+1. In `cat-vpn-core`, add the protocol to `VpnProtocol::all_supported` and declare its capabilities, import extensions, binary paths and distribution packages.
+2. Define the typed configuration and connection payload, add its importer and validation, and map the configuration in `ConnectRequest::from_profile`. Preserve existing serialized tags.
+3. In `cat-vpn-helper`, implement `DynVpnBackend` for the system engine and register it in `BackendRegistry::builtin`. Validate incoming configuration before using it with privileges.
+4. For manual configuration, add the protocol editor under `ui/protocol_forms` and register it with the profile form. Register any secret kinds with the GUI keyring integration.
 
 ## Installation
 
@@ -55,7 +64,7 @@ cat-vpn
 
 ## Quick Start
 
-1. Open the navigation menu and choose **Import .ovpn** or **Add Manually**.
+1. In **Settings**, install the engine for your VPN if needed. Open the navigation menu and choose **Import Profile** or **Add Manually**.
 2. Select a profile and click **Connect**.
 3. Complete any credentials, OTP, certificate passphrase, or browser sign-in prompts requested by the server.
 4. View connection information and live traffic on the home screen. Use **Connection Logs** for troubleshooting.

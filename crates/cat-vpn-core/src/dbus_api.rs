@@ -1,4 +1,4 @@
-use crate::profile::ConnectionPolicy;
+use crate::profile::{ConnectionPolicy, ProtocolConfig, VpnProfile};
 use crate::protocol::VpnProtocol;
 use crate::wireguard::WireGuardConfig;
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,30 @@ pub struct ConnectRequest {
     pub policy: ConnectionPolicy,
 }
 
+impl ConnectRequest {
+    pub fn from_profile(profile: &VpnProfile) -> Self {
+        let payload = match &profile.config {
+            ProtocolConfig::OpenVpn(cfg) => ConnectPayload::OpenVpn {
+                raw_ovpn: cfg.effective_config(profile.source),
+                sso_skip_initial_auth: cfg.sso_skip_initial_auth,
+                saved_username: cfg.username.clone().filter(|s| !s.trim().is_empty()),
+            },
+            ProtocolConfig::WireGuard(config) => ConnectPayload::WireGuard {
+                config: config.clone(),
+            },
+        };
+        Self {
+            schema_version: CONNECT_REQUEST_SCHEMA_VERSION,
+            profile_id: profile.id.to_string(),
+            profile_name: profile.name.clone(),
+            protocol: profile.config.protocol(),
+            payload,
+            secrets: HashMap::new(),
+            policy: profile.policy.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthPromptKind {
@@ -161,6 +185,41 @@ mod tests {
         assert_eq!(snap.session_id, 0);
         assert_eq!(snap.reconnect_attempt, 0);
         assert!(snap.protocol.is_none());
+    }
+
+    #[test]
+    fn creates_engine_specific_payloads_for_imported_profiles() {
+        let raw = "client\ndev tun\nremote example.test 1194\n";
+        let profile = VpnProfile::new_imported(
+            "Work".into(),
+            ProtocolConfig::OpenVpn(crate::OpenVpnConfig {
+                raw_ovpn: Some(raw.into()),
+                username: Some("alice".into()),
+                sso_skip_initial_auth: true,
+                ..Default::default()
+            }),
+        );
+        let req = ConnectRequest::from_profile(&profile);
+        assert_eq!(req.protocol, VpnProtocol::OpenVpn);
+        assert_eq!(
+            req.payload,
+            ConnectPayload::OpenVpn {
+                raw_ovpn: raw.into(),
+                saved_username: Some("alice".into()),
+                sso_skip_initial_auth: true
+            }
+        );
+
+        let config = WireGuardConfig {
+            endpoint: "example.test:51820".into(),
+            ..Default::default()
+        };
+        let profile =
+            VpnProfile::new_imported("Work".into(), ProtocolConfig::WireGuard(config.clone()));
+        let req = ConnectRequest::from_profile(&profile);
+        assert_eq!(req.protocol, VpnProtocol::WireGuard);
+        assert_eq!(req.payload, ConnectPayload::WireGuard { config });
+        assert!(req.secrets.is_empty());
     }
 
     #[test]

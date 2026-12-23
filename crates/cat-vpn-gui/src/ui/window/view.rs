@@ -73,9 +73,9 @@ impl WindowUi {
                     let shown = sv_toggle.shows_sidebar();
                     sv_toggle.set_show_sidebar(!shown);
                 }),
-                on_import_ovpn: Rc::new(move || {
+                on_import_profile: Rc::new(move || {
                     if let Some(c) = weak_import.upgrade() {
-                        c.prompt_import_ovpn();
+                        c.prompt_import_profile();
                     }
                 }),
                 on_add_manual: Rc::new(move || {
@@ -171,9 +171,9 @@ impl WindowUi {
                     c.open_about();
                 }
             }),
-            on_import_ovpn: Rc::new(move || {
+            on_import_profile: Rc::new(move || {
                 if let Some(c) = weak_d_import.upgrade() {
-                    c.prompt_import_ovpn();
+                    c.prompt_import_profile();
                 }
             }),
             on_add_manual: Rc::new(move || {

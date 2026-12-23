@@ -133,7 +133,7 @@ fn setup_gtk_menubar_fallback(app: &adw::Application) {
     let menubar = gio::Menu::new();
 
     let file_menu = gio::Menu::new();
-    file_menu.append(Some("Import .ovpn File…"), Some("win.import-ovpn"));
+    file_menu.append(Some("Import VPN Profile…"), Some("win.import-ovpn"));
     file_menu.append(Some("Add Manually…"), Some("win.add-manual"));
     let quit_section = gio::Menu::new();
     quit_section.append(Some("Quit"), Some("win.quit"));

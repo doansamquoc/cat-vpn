@@ -106,6 +106,17 @@ pub enum ProtocolConfig {
     WireGuard(WireGuardConfig),
 }
 
+impl OpenVpnConfig {
+    pub(crate) fn effective_config(&self, source: ProfileSource) -> String {
+        if source == ProfileSource::ImportedFile {
+            if let Some(raw) = self.raw_ovpn.as_ref().filter(|s| !s.trim().is_empty()) {
+                return raw.clone();
+            }
+        }
+        crate::ovpn::generate_ovpn(self)
+    }
+}
+
 impl ProtocolConfig {
     pub fn protocol(&self) -> VpnProtocol {
         match self {

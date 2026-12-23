@@ -8,7 +8,7 @@ pub struct NavDrawerCallbacks {
     pub on_open_logs: Rc<dyn Fn()>,
     pub on_open_settings: Rc<dyn Fn()>,
     pub on_open_about: Rc<dyn Fn()>,
-    pub on_import_ovpn: Rc<dyn Fn()>,
+    pub on_import_profile: Rc<dyn Fn()>,
     pub on_add_manual: Rc<dyn Fn()>,
 }
 
@@ -148,7 +148,7 @@ impl NavDrawer {
             .build();
         {
             let cb_close = Rc::clone(&callbacks.on_close);
-            let cb_imp = Rc::clone(&callbacks.on_import_ovpn);
+            let cb_imp = Rc::clone(&callbacks.on_import_profile);
             import_btn.connect_clicked(move |_| {
                 cb_close();
                 cb_imp();

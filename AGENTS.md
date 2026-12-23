@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-Cat VPN is a Linux graphical VPN connection manager built with Rust 2021, GTK4, and libadwaita. OpenVPN is implemented. WireGuard backend integration is planned.
+Cat VPN is a Linux graphical VPN connection manager built with Rust 2021, GTK4, and libadwaita. The helper has backends for the system OpenVPN and WireGuard engines.
 
 - `crates/cat-vpn-core/src/` owns profile storage, VPN configuration parsing and sanitization, engine manifests, and shared D-Bus types.
 - `crates/cat-vpn-helper/src/` owns the privileged D-Bus service, PolicyKit authorization, package management, and VPN backends.

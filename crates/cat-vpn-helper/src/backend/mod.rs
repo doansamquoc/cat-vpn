@@ -127,6 +127,18 @@ impl BackendRegistry {
         }
     }
 
+    pub fn builtin() -> Self {
+        let mut registry = Self::new();
+        for &protocol in VpnProtocol::all_supported() {
+            let backend: Arc<dyn DynVpnBackend> = match protocol {
+                VpnProtocol::OpenVpn => Arc::new(openvpn::OpenVpnBackend::new()),
+                VpnProtocol::WireGuard => Arc::new(wireguard::WireGuardBackend::new()),
+            };
+            registry.register(backend);
+        }
+        registry
+    }
+
     pub fn register(&mut self, backend: Arc<dyn DynVpnBackend>) {
         self.backends.insert(backend.protocol(), backend);
     }
@@ -144,5 +156,19 @@ impl BackendRegistry {
 impl Default for BackendRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_installable_engine_resolves_to_its_session_backend() {
+        let registry = BackendRegistry::builtin();
+        for manifest in cat_vpn_core::builtin_engines() {
+            let protocol = VpnProtocol::from_id(&manifest.id).unwrap();
+            assert_eq!(registry.get(protocol).unwrap().protocol(), protocol);
+        }
     }
 }

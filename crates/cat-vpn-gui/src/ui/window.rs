@@ -19,8 +19,8 @@ use crate::ui::profile_form::build_profile_form_page;
 use crate::ui::settings_page::{apply_theme, EngineActionCallbacks, SettingsPage};
 use cat_vpn_core::{
     import_profile_file, now_epoch_secs, validate_auth_url, AppSettings, AuthMode, AuthPromptKind,
-    ConnectPayload, ConnectRequest, ConnectionState, LogEntry, ProfileSource, ProfileStore,
-    ProtocolConfig, StatusSnapshot, VpnProfile, CONNECT_REQUEST_SCHEMA_VERSION,
+    ConnectRequest, ConnectionState, LogEntry, ProfileSource, ProfileStore, StatusSnapshot,
+    VpnProfile, VpnProtocol,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -710,9 +710,9 @@ impl MainController {
 
     fn handle_global_menu_command(self: &Rc<Self>, cmd: GlobalMenuCommand) {
         match cmd {
-            GlobalMenuCommand::ImportOvpn => {
+            GlobalMenuCommand::ImportProfile => {
                 self.present();
-                self.prompt_import_ovpn();
+                self.prompt_import_profile();
             }
             GlobalMenuCommand::AddManual => {
                 self.present();
@@ -821,55 +821,36 @@ impl MainController {
     }
 
     fn connect_profile(&self, id: Uuid) {
-        let (profile, effective_ovpn) = {
+        let mut req = {
             let mut st = self.state.borrow_mut();
             st.selected_profile_id = Some(id);
             st.settings.last_profile_id = Some(id);
             let _ = st.store.save_settings(&st.settings);
 
-            let Some(p) = st.profiles.iter().find(|p| p.id == id).cloned() else {
+            let Some(p) = st.profiles.iter().find(|p| p.id == id) else {
                 self.show_toast("Profile not found");
                 return;
             };
-            let ovpn = st.store.effective_ovpn(&p);
-            (p, ovpn)
+            ConnectRequest::from_profile(p)
         };
         self.refresh_ui();
         self.sync_tray();
 
         let helper_tx = self.helper_tx.clone();
-        let pid = profile.id;
-        let proto = profile.protocol;
-        let payload = match &profile.config {
-            ProtocolConfig::OpenVpn(ovpn) => ConnectPayload::OpenVpn {
-                raw_ovpn: effective_ovpn,
-                sso_skip_initial_auth: ovpn.sso_skip_initial_auth,
-                saved_username: ovpn.username.clone().filter(|s| !s.trim().is_empty()),
-            },
-            ProtocolConfig::WireGuard(wg) => ConnectPayload::WireGuard { config: wg.clone() },
-        };
-        let req_base = ConnectRequest {
-            schema_version: CONNECT_REQUEST_SCHEMA_VERSION,
-            profile_id: pid.to_string(),
-            profile_name: profile.name.clone(),
-            protocol: proto,
-            payload,
-            secrets: std::collections::HashMap::new(),
-            policy: profile.policy.clone(),
-        };
-
         self.rt_handle.spawn(async move {
-            let mut req = req_base;
-            req.secrets = load_profile_secrets(pid, proto).await;
+            req.secrets = load_profile_secrets(id, req.protocol).await;
             let _ = helper_tx.send(HelperCommand::Connect(Box::new(req))).await;
         });
     }
 
-    fn prompt_import_ovpn(self: &Rc<Self>) {
+    fn prompt_import_profile(self: &Rc<Self>) {
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("VPN Profiles (*.ovpn, *.conf)"));
-        filter.add_pattern("*.ovpn");
-        filter.add_pattern("*.conf");
+        filter.set_name(Some("VPN Profiles"));
+        for protocol in VpnProtocol::all_supported() {
+            for ext in protocol.capabilities().import_extensions {
+                filter.add_suffix(ext);
+            }
+        }
         let filters = gio::ListStore::new::<gtk4::FileFilter>();
         filters.append(&filter);
 

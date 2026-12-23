@@ -39,7 +39,7 @@ pub type MenuItemWire = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
 #[derive(Debug, Clone)]
 pub enum GlobalMenuCommand {
-    ImportOvpn,
+    ImportProfile,
     AddManual,
     ConnectOrDisconnect,
     SelectAndConnect(Uuid),
@@ -326,7 +326,7 @@ impl GlobalMenuServer {
 impl GlobalMenuServer {
     async fn dispatch_click(&self, id: i32) {
         let cmd = match id {
-            ID_FILE_IMPORT => Some(GlobalMenuCommand::ImportOvpn),
+            ID_FILE_IMPORT => Some(GlobalMenuCommand::ImportProfile),
             ID_FILE_ADD_MANUAL => Some(GlobalMenuCommand::AddManual),
             ID_FILE_QUIT => Some(GlobalMenuCommand::Quit),
             ID_CONN_TOGGLE => Some(GlobalMenuCommand::ConnectOrDisconnect),

@@ -6,9 +6,7 @@ mod polkit;
 mod session_manager;
 mod system_monitor;
 
-use crate::backend::openvpn::OpenVpnBackend;
-use crate::backend::wireguard::WireGuardBackend;
-use crate::backend::{BackendRegistry, DynVpnBackend};
+use crate::backend::BackendRegistry;
 use crate::dbus_service::{now_epoch, DbusEventSink, HelperService};
 use crate::dns_manager::DnsManager;
 use crate::session_manager::SessionManager;
@@ -30,9 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let dns = Arc::new(DnsManager::new());
-    let mut registry = BackendRegistry::new();
-    registry.register(Arc::new(OpenVpnBackend::new()) as Arc<dyn DynVpnBackend>);
-    registry.register(Arc::new(WireGuardBackend::new()) as Arc<dyn DynVpnBackend>);
+    let registry = BackendRegistry::builtin();
 
     let activity = Arc::new(AtomicU64::new(now_epoch()));
     let session_manager = SessionManager::new(Arc::new(registry), dns, Arc::clone(&activity));

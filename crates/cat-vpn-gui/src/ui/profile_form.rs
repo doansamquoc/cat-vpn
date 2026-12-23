@@ -1,9 +1,5 @@
-use crate::ui::protocol_forms::openvpn_form::OpenVpnForm;
-use crate::ui::protocol_forms::wireguard_form::WireGuardForm;
-use cat_vpn_core::{
-    now_epoch_secs, validate_profile, OpenVpnConfig, ProfileSource, ProtocolConfig, VpnProfile,
-    VpnProtocol,
-};
+use crate::ui::protocol_forms::build_protocol_form;
+use cat_vpn_core::{now_epoch_secs, validate_profile, OpenVpnConfig, VpnProfile, VpnProtocol};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -21,9 +17,6 @@ pub fn build_profile_form_page(
     on_error: Rc<dyn Fn(String)>,
 ) -> adw::NavigationPage {
     let is_edit = editing.is_some();
-    let is_imported = editing
-        .as_ref()
-        .is_some_and(|p| p.source == ProfileSource::ImportedFile);
     let base_profile =
         editing.unwrap_or_else(|| VpnProfile::new_manual(String::new(), OpenVpnConfig::default()));
 
@@ -41,15 +34,23 @@ pub fn build_profile_form_page(
     let name_row = adw::EntryRow::builder().title("Profile Name").build();
     name_row.set_text(&base_profile.name);
 
-    let proto_names: Vec<&str> = VpnProtocol::all_supported()
+    let protocols: Vec<_> = VpnProtocol::all_supported()
         .iter()
-        .map(VpnProtocol::display_name)
+        .copied()
+        .filter(|protocol| {
+            if is_edit {
+                *protocol == base_profile.protocol
+            } else {
+                protocol.capabilities().supports_manual_form
+            }
+        })
         .collect();
+    let proto_names: Vec<&str> = protocols.iter().map(VpnProtocol::display_name).collect();
     let proto_model = gtk4::StringList::new(&proto_names);
     let vpn_proto_row = adw::ComboRow::builder()
         .title("VPN Type")
         .model(&proto_model)
-        .selected(base_profile.protocol.to_index())
+        .selected(0)
         .sensitive(!is_edit)
         .build();
 
@@ -57,27 +58,22 @@ pub fn build_profile_form_page(
     general_group.add(&vpn_proto_row);
     prefs_page.add(&general_group);
 
-    let ovpn_initial = base_profile.openvpn().cloned().unwrap_or_default();
-    let wg_initial = base_profile.wireguard().cloned().unwrap_or_default();
-
-    let ovpn_form = Rc::new(OpenVpnForm::new(
-        window,
-        &prefs_page,
-        &ovpn_initial,
-        is_edit && base_profile.protocol == VpnProtocol::OpenVpn,
-        is_imported && base_profile.protocol == VpnProtocol::OpenVpn,
-        base_profile.id,
-        rt_handle,
-        &on_error,
-    ));
-
-    let wg_form = Rc::new(WireGuardForm::new(
-        &prefs_page,
-        &wg_initial,
-        is_edit && base_profile.protocol == VpnProtocol::WireGuard,
-        base_profile.id,
-        rt_handle,
-    ));
+    let forms: Rc<Vec<_>> = Rc::new(
+        protocols
+            .iter()
+            .map(|&protocol| {
+                build_protocol_form(
+                    protocol,
+                    window,
+                    &prefs_page,
+                    &base_profile,
+                    is_edit,
+                    rt_handle,
+                    &on_error,
+                )
+            })
+            .collect(),
+    );
 
     // Shared Reliability / Connection Policy Group
     let policy_group = adw::PreferencesGroup::builder()
@@ -98,20 +94,15 @@ pub fn build_profile_form_page(
     policy_group.add(&resume_reconnect_row);
     prefs_page.add(&policy_group);
 
-    let sync_protocol_visibility = {
-        let ovpn = Rc::clone(&ovpn_form);
-        let wg = Rc::clone(&wg_form);
-        move |proto: VpnProtocol| {
-            ovpn.set_visible(proto == VpnProtocol::OpenVpn);
-            wg.set_visible(proto == VpnProtocol::WireGuard);
-        }
-    };
-    sync_protocol_visibility(base_profile.protocol);
     {
-        let sync = sync_protocol_visibility;
-        vpn_proto_row.connect_selected_notify(move |row| {
-            sync(VpnProtocol::from_index(row.selected()));
-        });
+        let forms = Rc::clone(&forms);
+        let show_selected = move |row: &adw::ComboRow| {
+            for (index, form) in forms.iter().enumerate() {
+                form.set_visible(index == row.selected() as usize);
+            }
+        };
+        show_selected(&vpn_proto_row);
+        vpn_proto_row.connect_selected_notify(show_selected);
     }
 
     let scrolled = gtk4::ScrolledWindow::builder()
@@ -143,29 +134,19 @@ pub fn build_profile_form_page(
     {
         let on_error = Rc::clone(&on_error);
         let base = base_profile.clone();
-        let ovpn_form = Rc::clone(&ovpn_form);
-        let wg_form = Rc::clone(&wg_form);
         save_btn.connect_clicked(move |_| {
-            let selected_proto = VpnProtocol::from_index(vpn_proto_row.selected());
+            let Some(form) = forms.get(vpn_proto_row.selected() as usize) else {
+                on_error("Select a VPN type".into());
+                return;
+            };
+            let (config, secrets) = form.read_config(&base);
             let mut updated = base.clone();
             updated.name = name_row.text().trim().to_string();
-            updated.protocol = selected_proto;
+            updated.protocol = config.protocol();
+            updated.config = config;
             updated.policy.auto_reconnect = auto_reconnect_row.is_active();
             updated.policy.reconnect_on_resume = resume_reconnect_row.is_active();
             updated.updated_at = now_epoch_secs();
-
-            let secrets = match selected_proto {
-                VpnProtocol::OpenVpn => {
-                    let (cfg, secrets) = ovpn_form.extract(base.openvpn());
-                    updated.config = ProtocolConfig::OpenVpn(cfg);
-                    secrets
-                }
-                VpnProtocol::WireGuard => {
-                    let (cfg, secrets) = wg_form.extract();
-                    updated.config = ProtocolConfig::WireGuard(cfg);
-                    secrets
-                }
-            };
 
             if let Err(e) = validate_profile(&updated) {
                 on_error(e.to_string());
