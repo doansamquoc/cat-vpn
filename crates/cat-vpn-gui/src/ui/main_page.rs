@@ -101,26 +101,32 @@ impl MainPage {
             .css_classes(["card", "hero-card"])
             .build();
 
+        let status_header = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(12)
+            .build();
         let status_text_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(4)
+            .hexpand(true)
+            .valign(gtk4::Align::Center)
             .build();
 
         let profile_title = gtk4::Label::builder()
             .label("No VPN Profile")
-            .xalign(0.5)
+            .xalign(0.0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["title-2", "profile-title"])
             .build();
         let status_title = gtk4::Label::builder()
             .label("Disconnected")
-            .xalign(0.5)
+            .xalign(0.0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["connection-status", "disconnected"])
             .build();
 
         let status_detail = gtk4::Label::builder()
-            .xalign(0.5)
+            .xalign(0.0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["dim-label", "caption"])
             .visible(false)
@@ -128,8 +134,15 @@ impl MainPage {
 
         status_text_box.append(&profile_title);
         status_text_box.append(&status_title);
-        status_text_box.append(&status_detail);
-        hero_card.append(&status_text_box);
+        let logo = gtk4::Image::builder()
+            .icon_name(crate::app::APP_ID)
+            .pixel_size(56)
+            .accessible_role(gtk4::AccessibleRole::Presentation)
+            .build();
+        status_header.append(&status_text_box);
+        status_header.append(&logo);
+        hero_card.append(&status_header);
+        hero_card.append(&status_detail);
 
         let browser_auth_btn = gtk4::Button::builder()
             .label("Open Sign-in Page")
