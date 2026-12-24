@@ -14,7 +14,6 @@ URL:            https://github.com/cat-vpn/cat-vpn
 
 Requires:       gtk4 >= 4.14
 Requires:       libadwaita >= 1.5
-Requires:       librsvg2
 Requires:       polkit
 Requires:       xdg-utils
 Suggests:       openvpn >= 2.6
@@ -33,15 +32,6 @@ install -Dm755 "%{_sourcedir}/%{cat_vpn_target_dir}/cat-vpn-helper" "%{buildroot
 install -Dm755 "%{_sourcedir}/packaging/cat-vpn-dns-hook.sh" "%{buildroot}/usr/lib/cat-vpn/cat-vpn-dns-hook.sh"
 install -Dm644 "%{_sourcedir}/packaging/io.github.catvpn.desktop" "%{buildroot}%{_datadir}/applications/io.github.catvpn.desktop"
 install -Dm644 "%{_sourcedir}/assets/icons/icon.svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.github.catvpn.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray-connected.svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/cat-vpn-tray-connected.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray-connecting.svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/cat-vpn-tray-connecting.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray.svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/cat-vpn-tray.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray-connected-dark.svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/cat-vpn-tray-connected-dark.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray-connecting-dark.svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/cat-vpn-tray-connecting-dark.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray-dark.svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/cat-vpn-tray-dark.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray-symbolic.svg" "%{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/cat-vpn-tray-symbolic.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray-connecting-symbolic.svg" "%{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/cat-vpn-tray-connecting-symbolic.svg"
-install -Dm644 "%{_sourcedir}/assets/icons/tray-connected-symbolic.svg" "%{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/cat-vpn-tray-connected-symbolic.svg"
 install -Dm644 "%{_sourcedir}/packaging/io.github.catvpn.Helper.conf" "%{buildroot}%{_datadir}/dbus-1/system.d/io.github.catvpn.Helper.conf"
 install -Dm644 "%{_sourcedir}/packaging/io.github.catvpn.Helper.service" "%{buildroot}%{_datadir}/dbus-1/system-services/io.github.catvpn.Helper.service"
 install -Dm644 "%{_sourcedir}/packaging/cat-vpn-helper.service" "%{buildroot}/usr/lib/systemd/system/cat-vpn-helper.service"
@@ -73,8 +63,6 @@ fi
 /usr/lib/cat-vpn/cat-vpn-dns-hook.sh
 %{_datadir}/applications/io.github.catvpn.desktop
 %{_datadir}/icons/hicolor/scalable/apps/io.github.catvpn.svg
-%{_datadir}/icons/hicolor/scalable/apps/cat-vpn-tray*.svg
-%{_datadir}/icons/hicolor/symbolic/apps/cat-vpn-tray*.svg
 %{_datadir}/dbus-1/system.d/io.github.catvpn.Helper.conf
 %{_datadir}/dbus-1/system-services/io.github.catvpn.Helper.service
 /usr/lib/systemd/system/cat-vpn-helper.service

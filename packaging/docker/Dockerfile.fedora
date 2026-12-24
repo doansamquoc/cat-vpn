@@ -5,7 +5,6 @@ RUN dnf install -y \
     pkgconf-pkg-config \
     gtk4-devel \
     libadwaita-devel \
-    librsvg2 \
     rpm-build \
     curl \
     ca-certificates \

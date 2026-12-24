@@ -240,30 +240,3 @@ impl ThemePreference {
         }
     }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TrayIconPreference {
-    #[default]
-    Auto,
-    White,
-    Black,
-}
-
-impl TrayIconPreference {
-    pub fn from_index(idx: u32) -> Self {
-        match idx {
-            1 => Self::White,
-            2 => Self::Black,
-            _ => Self::Auto,
-        }
-    }
-
-    pub fn to_index(self) -> u32 {
-        match self {
-            Self::Auto => 0,
-            Self::White => 1,
-            Self::Black => 2,
-        }
-    }
-}

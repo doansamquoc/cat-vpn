@@ -29,8 +29,7 @@ pub use profile::{
     ProtocolConfig, ValidationError, VpnProfile,
 };
 pub use protocol::{
-    AuthMode, ProtocolCapabilities, ThemePreference, TlsKeyMode, TransportProto,
-    TrayIconPreference, VpnProtocol,
+    AuthMode, ProtocolCapabilities, ThemePreference, TlsKeyMode, TransportProto, VpnProtocol,
 };
 pub use store::{ProfileStore, StoreError};
 pub use wireguard::{

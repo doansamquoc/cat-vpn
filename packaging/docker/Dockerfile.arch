@@ -6,7 +6,6 @@ RUN pacman -Syu --noconfirm \
     pkgconf \
     gtk4 \
     libadwaita \
-    librsvg \
     polkit \
     xdg-utils \
     && useradd -m builder

@@ -16,7 +16,6 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 - VPN engine management with package installation, repair, and removal through system authorization.
 - System, light, and dark appearance options, with native window decoration and global menu integration on supported desktops.
 - Close-to-tray behavior, desktop notifications, startup connection, and login autostart options. Cat VPN releases the window when possible and keeps the VPN session and recent traffic samples in memory.
-- Tray Icon Appearance offers Auto, White, and Black. Auto uses Plasma Style colors or supported GNOME AppIndicator symbolic icons when available, with the desktop color scheme as a fallback. Choose a fixed color for custom or translucent panels when needed.
 
 ## Supported VPN Engines
 
@@ -84,7 +83,7 @@ Use Linux or WSL2 with Ubuntu 24.04. Install the system dependencies and ensure 
 
 ```sh
 sudo apt update
-sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev librsvg2-common openvpn
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev openvpn
 rustup component add rustfmt clippy
 cargo install cargo-deb --locked
 ```
@@ -98,6 +97,12 @@ wsl -d ubuntu-24.04
 ```sh
 cd /mnt/d/Projects/cat-vpn
 export CARGO_TARGET_DIR="$HOME/.cache/cat-vpn-target"
+```
+
+For a source-only run, install the icon where the desktop panel can find it. Packaged installs already include it.
+
+```sh
+install -Dm644 assets/icons/icon.svg "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/io.github.catvpn.svg"
 ```
 
 Run the checks and build the Debian package from the repository root.
@@ -120,7 +125,7 @@ crates/
   cat-vpn-core/     Profile models, storage, engine manifests, shared VPN API
   cat-vpn-helper/   Privileged service, authorization, VPN backends
   cat-vpn-gui/      GTK4/libadwaita desktop interface, tray, global menu
-assets/icons/       Application and tray icons
+assets/icons/       Shared application and tray icon
 packaging/          Debian integration, systemd, D-Bus, and PolicyKit
 dist/               Generated Debian packages
 ```

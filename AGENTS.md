@@ -7,11 +7,11 @@ Cat VPN is a Linux graphical VPN connection manager built with Rust 2021, GTK4, 
 - `crates/cat-vpn-core/src/` owns profile storage, VPN configuration parsing and sanitization, engine manifests, and shared D-Bus types.
 - `crates/cat-vpn-helper/src/` owns the privileged D-Bus service, PolicyKit authorization, package management, and VPN backends.
 - `crates/cat-vpn-gui/src/` owns the desktop application, tray, and global menu. Place UI components in `ui/` and shared styling in `style.css`.
-- `assets/icons/` contains SVG application and tray icons. `packaging/` contains Debian scripts, systemd units, D-Bus configuration, and PolicyKit policies. Generated packages belong in `dist/`.
+- `assets/icons/` contains the shared SVG application and tray icon. `packaging/` contains Debian scripts, systemd units, D-Bus configuration, and PolicyKit policies. Generated packages belong in `dist/`.
 
 ## Build and Development
 
-Use stable Rust and Ubuntu 24.04 or a compatible Linux environment with GTK 4.14+, libadwaita 1.5+, `pkg-config`, `librsvg2-common` for tray SVG rendering, and OpenVPN 2.6+ for connection testing. On Windows, build through the existing Ubuntu 24.04 WSL2 distribution. Use a persistent Linux-side Cargo target directory, such as `~/.cache/cat-vpn-target`, for faster rebuilds.
+Use stable Rust and Ubuntu 24.04 or a compatible Linux environment with GTK 4.14+, libadwaita 1.5+, `pkg-config`, and OpenVPN 2.6+ for connection testing. On Windows, build through the existing Ubuntu 24.04 WSL2 distribution. Use a persistent Linux-side Cargo target directory, such as `~/.cache/cat-vpn-target`, for faster rebuilds.
 
 ```sh
 cargo test --workspace

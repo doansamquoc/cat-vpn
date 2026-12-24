@@ -85,7 +85,6 @@ jobs:
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
-            librsvg2-common \
             openvpn \
             wireguard-tools
 
@@ -138,7 +137,6 @@ jobs:
             pkgconf-pkg-config \
             gtk4-devel \
             libadwaita-devel \
-            librsvg2 \
             rpm-build \
             curl \
             ca-certificates
@@ -186,7 +184,6 @@ jobs:
             pkgconf \
             gtk4 \
             libadwaita \
-            librsvg \
             polkit \
             xdg-utils
 

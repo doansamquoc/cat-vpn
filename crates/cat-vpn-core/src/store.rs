@@ -275,7 +275,6 @@ mod tests {
 
         let settings = AppSettings {
             minimize_to_tray: false,
-            tray_icon: crate::protocol::TrayIconPreference::White,
             last_profile_id: Some(profile.id),
             ..Default::default()
         };
@@ -284,13 +283,13 @@ mod tests {
         assert_eq!(loaded, settings);
 
         let mut legacy = serde_json::to_value(&settings).unwrap();
-        legacy.as_object_mut().unwrap().remove("tray_icon");
+        legacy["tray_icon"] = serde_json::json!("white");
         legacy
             .as_object_mut()
             .unwrap()
             .remove("default_auto_reconnect");
         let loaded: AppSettings = serde_json::from_value(legacy).unwrap();
-        assert_eq!(loaded.tray_icon, crate::protocol::TrayIconPreference::Auto);
+        assert_eq!(loaded, settings);
         assert!(loaded.default_auto_reconnect);
 
         let _ = fs::remove_dir_all(root);
