@@ -2,6 +2,7 @@ use cat_vpn_core::LogEntry;
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -9,7 +10,7 @@ use std::rc::Rc;
 pub struct LogsPage {
     pub page: adw::NavigationPage,
     buffer: gtk4::TextBuffer,
-    text_view: gtk4::TextView,
+    scroll: gtk4::Adjustment,
 }
 
 impl LogsPage {
@@ -21,6 +22,7 @@ impl LogsPage {
             .build();
 
         let menu = gio::Menu::new();
+        menu.append(Some("Jump to Latest"), Some("logs.latest"));
         menu.append(Some("Export Logs…"), Some("logs.export"));
         menu.append(Some("Copy Logs"), Some("logs.copy"));
         let clear_section = gio::Menu::new();
@@ -52,6 +54,21 @@ impl LogsPage {
             .child(&text_view)
             .build();
 
+        let scroll = scrolled.vadjustment();
+        // GTK revises the scroll range in batches as it measures wrapped lines.
+        // Stop following those changes when the reader scrolls up.
+        let following = Rc::new(Cell::new(true));
+        {
+            let following = following.clone();
+            scroll.connect_value_changed(move |adj| {
+                following.set(adj.value() >= adj.upper() - adj.page_size() - 1.0);
+            });
+        }
+        scroll.connect_changed(move |adj| {
+            if following.get() {
+                scroll_to_end(adj);
+            }
+        });
         toolbar_view.set_content(Some(&scrolled));
 
         let page = adw::NavigationPage::builder()
@@ -61,6 +78,12 @@ impl LogsPage {
             .build();
 
         let actions = gio::SimpleActionGroup::new();
+        let latest = gio::SimpleAction::new("latest", None);
+        {
+            let scroll = scroll.clone();
+            latest.connect_activate(move |_, _| scroll_to_end(&scroll));
+        }
+        actions.add_action(&latest);
         let copy = gio::SimpleAction::new("copy", None);
         {
             let buf = buffer.clone();
@@ -85,12 +108,12 @@ impl LogsPage {
         actions.add_action(&export);
         actions.add_action(&copy);
         actions.add_action(&clear);
-        actions_btn.insert_action_group("logs", Some(&actions));
+        page.insert_action_group("logs", Some(&actions));
 
         Self {
             page,
             buffer,
-            text_view,
+            scroll,
         }
     }
 
@@ -101,7 +124,7 @@ impl LogsPage {
             text.push('\n');
         }
         self.buffer.set_text(&text);
-        self.scroll_to_end();
+        scroll_to_end(&self.scroll);
     }
 
     pub fn clear_buffer(&self) {
@@ -122,14 +145,12 @@ impl LogsPage {
         let mut end = self.buffer.end_iter();
         let line = format!("{}\n", format_log_line(entry));
         self.buffer.insert(&mut end, &line);
-        self.scroll_to_end();
+        scroll_to_end(&self.scroll);
     }
+}
 
-    fn scroll_to_end(&self) {
-        let mut end = self.buffer.end_iter();
-        self.text_view
-            .scroll_to_iter(&mut end, 0.0, false, 0.0, 1.0);
-    }
+fn scroll_to_end(scroll: &gtk4::Adjustment) {
+    scroll.set_value(scroll.upper() - scroll.page_size());
 }
 
 fn format_log_line(entry: &LogEntry) -> String {

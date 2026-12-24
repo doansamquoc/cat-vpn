@@ -21,6 +21,24 @@ fn tracked_widgets(widget: &gtk4::Widget) -> Vec<glib::WeakRef<gtk4::Widget>> {
     refs
 }
 
+fn check_latest_log_is_visible(page: &adw::NavigationPage) {
+    let view = tracked_widgets(page.upcast_ref())
+        .into_iter()
+        .filter_map(|widget| widget.upgrade())
+        .find_map(|widget| widget.downcast::<gtk4::TextView>().ok())
+        .unwrap();
+    let scroll = view.vadjustment().unwrap();
+    let bottom = scroll.upper() - scroll.page_size();
+    assert!(bottom > 0.0);
+    assert!((scroll.value() - bottom).abs() < 1.0);
+    scroll.set_value(0.0);
+    settle();
+    assert_eq!(scroll.value(), 0.0);
+    page.activate_action("logs.latest", None).unwrap();
+    settle();
+    assert!((scroll.upper() - scroll.page_size() - scroll.value()).abs() < 1.0);
+}
+
 #[test]
 #[ignore = "requires a graphical session or xvfb-run and dbus-run-session"]
 fn tray_releases_windows_preserves_session_and_protects_input() {
@@ -98,14 +116,23 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
         assert!(commands.is_empty());
     }
     assert_eq!(ctrl.state.borrow().logs.len(), 2);
+    for i in 0..MAX_LOG_LINES {
+        ctrl.record_log(LogEntry {
+            timestamp_secs: i as u64,
+            level: "INFO".into(),
+            message: "wrapped log message ".repeat(6),
+        });
+    }
     ctrl.open_logs();
     settle();
+    check_latest_log_is_visible(&ctrl.view().nav_view.visible_page().unwrap());
     ctrl.hide_to_tray();
     settle();
     assert!(ctrl.ui.borrow().is_none());
     ctrl.present();
     settle();
     assert!(ctrl.page_is_visible("logs"));
+    check_latest_log_is_visible(&ctrl.view().nav_view.visible_page().unwrap());
     ctrl.go_home();
     settle();
     assert!(ctrl.view().logs.borrow().is_none());
