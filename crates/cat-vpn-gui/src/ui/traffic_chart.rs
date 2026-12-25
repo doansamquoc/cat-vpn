@@ -1,4 +1,5 @@
 use crate::traffic_history::{Rates, TrafficHistory, HISTORY_LEN};
+use crate::ui::tokens;
 use gtk4::{cairo, prelude::*};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -17,14 +18,14 @@ impl TrafficChart {
     pub fn new(history: Rc<RefCell<TrafficHistory>>) -> Self {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
+            .spacing(tokens::SPACE_6)
             .css_classes(["traffic-chart"])
             .visible(false)
             .build();
 
         let legend = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(tokens::SPACE_8)
             .homogeneous(true)
             .build();
         let download = gtk4::Label::builder()
@@ -42,7 +43,7 @@ impl TrafficChart {
         root.append(&legend);
 
         let drawing = gtk4::DrawingArea::builder()
-            .content_height(68)
+            .content_height(tokens::TRAFFIC_CHART_HEIGHT)
             .hexpand(true)
             .tooltip_text("Recent download (blue) and upload (green) rates")
             .build();
@@ -94,8 +95,12 @@ fn draw_chart(cr: &cairo::Context, width: i32, height: i32, samples: &VecDeque<R
     let bottom = f64::from(height).max(4.0) - 2.0;
     let top = 3.0;
     let dark = libadwaita::StyleManager::default().is_dark();
-    let grid = if dark { 1.0 } else { 0.0 };
-    cr.set_source_rgba(grid, grid, grid, 0.13);
+    let (grid_r, grid_g, grid_b) = if dark {
+        tokens::CHART_GRID_DARK
+    } else {
+        tokens::CHART_GRID_LIGHT
+    };
+    cr.set_source_rgba(grid_r, grid_g, grid_b, tokens::CHART_GRID_ALPHA);
     cr.set_line_width(1.0);
     for fraction in [0.0, 0.5, 1.0] {
         let y = top + (bottom - top) * fraction;
@@ -108,9 +113,9 @@ fn draw_chart(cr: &cairo::Context, width: i32, height: i32, samples: &VecDeque<R
         .iter()
         .fold(1.0_f64, |peak, &(down, up)| peak.max(down).max(up));
     let colors = if dark {
-        [(0.36, 0.67, 1.0), (0.33, 0.83, 0.55)]
+        [tokens::CHART_DOWNLOAD_DARK, tokens::CHART_UPLOAD_DARK]
     } else {
-        [(0.12, 0.39, 0.77), (0.10, 0.49, 0.30)]
+        [tokens::CHART_DOWNLOAD_LIGHT, tokens::CHART_UPLOAD_LIGHT]
     };
     for (series, color) in colors.into_iter().enumerate() {
         let points: Vec<(f64, f64)> = samples
@@ -149,7 +154,7 @@ fn draw_chart(cr: &cairo::Context, width: i32, height: i32, samples: &VecDeque<R
         cr.line_to(last_x, bottom);
         cr.line_to(first_x, bottom);
         cr.close_path();
-        cr.set_source_rgba(r, g, b, 0.13);
+        cr.set_source_rgba(r, g, b, tokens::CHART_FILL_ALPHA);
         let _ = cr.fill();
     }
 }

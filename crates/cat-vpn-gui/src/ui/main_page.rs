@@ -1,5 +1,6 @@
 use crate::traffic_history::TrafficHistory;
 use crate::ui::traffic_chart::TrafficChart;
+use crate::ui::{menu, tokens};
 use cat_vpn_core::{ConnectionState, StatusSnapshot, VpnProfile};
 use gtk4::gio;
 use gtk4::prelude::*;
@@ -52,16 +53,16 @@ impl MainPage {
     pub fn new(callbacks: MainPageCallbacks, history: Rc<RefCell<TrafficHistory>>) -> Self {
         let root_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
-            .margin_top(10)
+            .spacing(tokens::SPACE_10)
+            .margin_top(tokens::SPACE_10)
             .build();
 
         // Compact action strip with navigation and information.
         let action_strip = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(4)
-            .margin_start(14)
-            .margin_end(14)
+            .spacing(tokens::SPACE_4)
+            .margin_start(tokens::PAGE_MARGIN)
+            .margin_end(tokens::PAGE_MARGIN)
             .css_classes(["action-strip"])
             .build();
 
@@ -95,19 +96,19 @@ impl MainPage {
         // Status Hero Card
         let hero_card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
-            .margin_start(14)
-            .margin_end(14)
+            .spacing(tokens::SPACE_10)
+            .margin_start(tokens::PAGE_MARGIN)
+            .margin_end(tokens::PAGE_MARGIN)
             .css_classes(["card", "hero-card"])
             .build();
 
         let status_header = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(12)
+            .spacing(tokens::SPACE_12)
             .build();
         let status_text_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
+            .spacing(tokens::SPACE_4)
             .hexpand(true)
             .valign(gtk4::Align::Center)
             .build();
@@ -136,7 +137,7 @@ impl MainPage {
         status_text_box.append(&status_title);
         let logo = gtk4::Image::builder()
             .icon_name(crate::app::APP_ID)
-            .pixel_size(56)
+            .pixel_size(tokens::APP_ICON_SIZE)
             .accessible_role(gtk4::AccessibleRole::Presentation)
             .build();
         status_header.append(&status_text_box);
@@ -158,7 +159,7 @@ impl MainPage {
         // Metrics Strip (IP | Uptime | Traffic)
         let metrics_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(tokens::SPACE_6)
             .homogeneous(true)
             .visible(false)
             .build();
@@ -187,10 +188,10 @@ impl MainPage {
         // Profiles Section
         let profiles_group = adw::PreferencesGroup::builder()
             .title("Profiles")
-            .margin_top(2)
-            .margin_bottom(14)
-            .margin_start(14)
-            .margin_end(14)
+            .margin_top(tokens::SPACE_2)
+            .margin_bottom(tokens::PAGE_MARGIN)
+            .margin_start(tokens::PAGE_MARGIN)
+            .margin_end(tokens::PAGE_MARGIN)
             .build();
 
         let profiles_scroll = gtk4::ScrolledWindow::builder()
@@ -205,15 +206,15 @@ impl MainPage {
             .title("No VPN Profiles")
             .description("Import a VPN profile or add one manually.")
             .vexpand(true)
-            .margin_start(14)
-            .margin_end(14)
-            .margin_bottom(12)
+            .margin_start(tokens::PAGE_MARGIN)
+            .margin_end(tokens::PAGE_MARGIN)
+            .margin_bottom(tokens::SPACE_12)
             .css_classes(["compact"])
             .build();
 
         let empty_actions = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(tokens::SPACE_8)
             .halign(gtk4::Align::Center)
             .build();
         let empty_import_btn = gtk4::Button::builder()
@@ -348,21 +349,12 @@ impl MainPage {
     }
 
     fn build_profile_row_menu(&self, pid: Uuid) -> gtk4::MenuButton {
-        let popover = gtk4::Popover::new();
-        let vbox = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(2)
-            .margin_top(4)
-            .margin_bottom(4)
-            .margin_start(4)
-            .margin_end(4)
-            .build();
+        let (popover, vbox) = menu::menu_popover();
 
-        let connect_btn = menu_action_button("Connect");
-        let edit_btn = menu_action_button("Edit");
-        let dup_btn = menu_action_button("Duplicate");
-        let del_btn = menu_action_button("Delete");
-        del_btn.add_css_class("error");
+        let connect_btn = menu::menu_item_button("Connect", false);
+        let edit_btn = menu::menu_item_button("Edit", false);
+        let dup_btn = menu::menu_item_button("Duplicate", false);
+        let del_btn = menu::menu_item_button("Delete", true);
 
         {
             let pop = popover.downgrade();
@@ -408,17 +400,9 @@ impl MainPage {
         vbox.append(&connect_btn);
         vbox.append(&edit_btn);
         vbox.append(&dup_btn);
-        vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
         vbox.append(&del_btn);
-        popover.set_child(Some(&vbox));
 
-        gtk4::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text("Profile Actions")
-            .valign(gtk4::Align::Center)
-            .css_classes(["flat"])
-            .popover(&popover)
-            .build()
+        menu::menu_button("view-more-symbolic", "Profile Actions", &popover)
     }
 
     pub fn refresh_traffic(&self) {
@@ -568,7 +552,7 @@ fn state_color_class(state: ConnectionState) -> &'static str {
 fn build_metric_tile(label: &str, value: &str) -> (gtk4::Box, gtk4::Label) {
     let tile = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(2)
+        .spacing(tokens::SPACE_2)
         .css_classes(["metric-box"])
         .build();
     let lbl = gtk4::Label::builder()
@@ -585,14 +569,6 @@ fn build_metric_tile(label: &str, value: &str) -> (gtk4::Box, gtk4::Label) {
     tile.append(&lbl);
     tile.append(&val);
     (tile, val)
-}
-
-fn menu_action_button(label: &str) -> gtk4::Button {
-    let lbl = gtk4::Label::builder().label(label).xalign(0.0).build();
-    gtk4::Button::builder()
-        .child(&lbl)
-        .css_classes(["flat"])
-        .build()
 }
 
 fn format_duration(secs: u64) -> String {

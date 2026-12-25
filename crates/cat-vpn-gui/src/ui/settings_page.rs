@@ -1,4 +1,5 @@
 use crate::desktop_theme::DesktopTheme;
+use crate::ui::tokens;
 use cat_vpn_core::{
     AppSettings, EngineInstallState, EngineProgressEvent, EngineStatusInfo, ThemePreference,
 };
@@ -240,7 +241,7 @@ impl SettingsPage {
 
             let btn_box = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
-                .spacing(4)
+                .spacing(tokens::SPACE_4)
                 .valign(gtk4::Align::Center)
                 .build();
 
@@ -349,22 +350,22 @@ impl SettingsPage {
     fn open_progress_dialog(&self, title: &str) {
         let dialog = adw::Dialog::builder()
             .title(title)
-            .content_width(340)
+            .content_width(tokens::DIALOG_WIDTH)
             .can_close(false)
             .build();
 
         let vbox = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
-            .margin_top(16)
-            .margin_bottom(16)
-            .margin_start(16)
-            .margin_end(16)
+            .spacing(tokens::SPACE_10)
+            .margin_top(tokens::DIALOG_MARGIN)
+            .margin_bottom(tokens::DIALOG_MARGIN)
+            .margin_start(tokens::DIALOG_MARGIN)
+            .margin_end(tokens::DIALOG_MARGIN)
             .build();
 
         let top_row = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(10)
+            .spacing(tokens::SPACE_10)
             .valign(gtk4::Align::Center)
             .build();
         let spinner = gtk4::Spinner::builder().spinning(true).build();
@@ -388,7 +389,7 @@ impl SettingsPage {
             .css_classes(["log-view"])
             .build();
         let scrolled = gtk4::ScrolledWindow::builder()
-            .min_content_height(180)
+            .min_content_height(tokens::PROGRESS_LOG_MIN_HEIGHT)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&text_view)
             .build();

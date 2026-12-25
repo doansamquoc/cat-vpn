@@ -1,3 +1,4 @@
+use crate::ui::tokens;
 use gtk4::prelude::*;
 use std::rc::Rc;
 
@@ -26,21 +27,21 @@ impl NavDrawer {
     pub fn new(callbacks: NavDrawerCallbacks) -> Self {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .width_request(244)
+            .width_request(tokens::DRAWER_WIDTH)
             .css_classes(["drawer-panel"])
             .build();
 
         // Brand Header
         let header = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(10)
+            .spacing(tokens::SPACE_10)
             .valign(gtk4::Align::Center)
             .css_classes(["drawer-header"])
             .build();
 
         let brand_text = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(1)
+            .spacing(tokens::SPACE_1)
             .hexpand(true)
             .build();
         let brand_title = gtk4::Label::builder()
@@ -134,11 +135,11 @@ impl NavDrawer {
         // Footer Quick Actions
         let footer = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
-            .margin_top(10)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
+            .spacing(tokens::SPACE_6)
+            .margin_top(tokens::DRAWER_FOOTER_MARGIN_TOP)
+            .margin_bottom(tokens::DRAWER_FOOTER_MARGIN_BOTTOM)
+            .margin_start(tokens::DRAWER_FOOTER_MARGIN_SIDE)
+            .margin_end(tokens::DRAWER_FOOTER_MARGIN_SIDE)
             .build();
 
         let import_btn = gtk4::Button::builder()
@@ -217,16 +218,16 @@ fn build_nav_row(
 ) -> (gtk4::ListBoxRow, Option<gtk4::Label>) {
     let hbox = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(10)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(6)
-        .margin_end(6)
+        .spacing(tokens::SPACE_10)
+        .margin_top(tokens::NAV_ROW_MARGIN_V)
+        .margin_bottom(tokens::NAV_ROW_MARGIN_V)
+        .margin_start(tokens::NAV_ROW_MARGIN_H)
+        .margin_end(tokens::NAV_ROW_MARGIN_H)
         .build();
 
     let icon = gtk4::Image::builder()
         .icon_name(icon_name)
-        .pixel_size(16)
+        .pixel_size(tokens::NAV_ICON_SIZE)
         .build();
     let label = gtk4::Label::builder()
         .label(label_text)

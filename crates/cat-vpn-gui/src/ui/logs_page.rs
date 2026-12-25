@@ -1,3 +1,4 @@
+use crate::ui::menu;
 use cat_vpn_core::LogEntry;
 use gtk4::gio;
 use gtk4::prelude::*;
@@ -21,22 +22,6 @@ impl LogsPage {
             .show_end_title_buttons(false)
             .build();
 
-        let menu = gio::Menu::new();
-        menu.append(Some("Jump to Latest"), Some("logs.latest"));
-        menu.append(Some("Export Logs…"), Some("logs.export"));
-        menu.append(Some("Copy Logs"), Some("logs.copy"));
-        let clear_section = gio::Menu::new();
-        clear_section.append(Some("Clear Logs"), Some("logs.clear"));
-        menu.append_section(None, &clear_section);
-        let actions_btn = gtk4::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text("Log Actions")
-            .menu_model(&menu)
-            .build();
-
-        header.pack_end(&actions_btn);
-        toolbar_view.add_top_bar(&header);
-
         let buffer = gtk4::TextBuffer::new(None);
         buffer.set_enable_undo(false);
         let text_view = gtk4::TextView::builder()
@@ -47,6 +32,50 @@ impl LogsPage {
             .wrap_mode(gtk4::WrapMode::WordChar)
             .css_classes(["log-view"])
             .build();
+
+        let actions = gio::SimpleActionGroup::new();
+        let latest = gio::SimpleAction::new("latest", None);
+        let copy = gio::SimpleAction::new("copy", None);
+        let export = gio::SimpleAction::new("export", None);
+        let clear = gio::SimpleAction::new("clear", None);
+        {
+            let buf = buffer.clone();
+            let tv = text_view.clone();
+            copy.connect_activate(move |_, _| {
+                let (start, end) = buf.bounds();
+                let text = buf.text(&start, &end, false);
+                tv.clipboard().set_text(&text);
+                on_copied();
+            });
+        }
+        export.connect_activate(move |_, _| {
+            on_export();
+        });
+        clear.connect_activate(move |_, _| {
+            on_clear();
+        });
+        actions.add_action(&latest);
+        actions.add_action(&export);
+        actions.add_action(&copy);
+        actions.add_action(&clear);
+
+        let (popover, menu_items) = menu::menu_popover();
+        let latest_btn = menu::menu_item_button("Jump to Latest", false);
+        menu::connect_action_item(&latest_btn, &popover, &latest);
+        let export_btn = menu::menu_item_button("Export Logs…", false);
+        menu::connect_action_item(&export_btn, &popover, &export);
+        let copy_btn = menu::menu_item_button("Copy Logs", false);
+        menu::connect_action_item(&copy_btn, &popover, &copy);
+        let clear_btn = menu::menu_item_button("Clear Logs", true);
+        menu::connect_action_item(&clear_btn, &popover, &clear);
+        menu_items.append(&latest_btn);
+        menu_items.append(&export_btn);
+        menu_items.append(&copy_btn);
+        menu_items.append(&clear_btn);
+
+        let actions_btn = menu::menu_button("view-more-symbolic", "Log Actions", &popover);
+        header.pack_end(&actions_btn);
+        toolbar_view.add_top_bar(&header);
 
         let scrolled = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -77,37 +106,10 @@ impl LogsPage {
             .child(&toolbar_view)
             .build();
 
-        let actions = gio::SimpleActionGroup::new();
-        let latest = gio::SimpleAction::new("latest", None);
         {
             let scroll = scroll.clone();
             latest.connect_activate(move |_, _| scroll_to_end(&scroll));
         }
-        actions.add_action(&latest);
-        let copy = gio::SimpleAction::new("copy", None);
-        {
-            let buf = buffer.clone();
-            let tv = text_view.clone();
-            copy.connect_activate(move |_, _| {
-                let (start, end) = buf.bounds();
-                let text = buf.text(&start, &end, false);
-                tv.clipboard().set_text(&text);
-                on_copied();
-            });
-        }
-
-        let export = gio::SimpleAction::new("export", None);
-        export.connect_activate(move |_, _| {
-            on_export();
-        });
-
-        let clear = gio::SimpleAction::new("clear", None);
-        clear.connect_activate(move |_, _| {
-            on_clear();
-        });
-        actions.add_action(&export);
-        actions.add_action(&copy);
-        actions.add_action(&clear);
         page.insert_action_group("logs", Some(&actions));
 
         Self {

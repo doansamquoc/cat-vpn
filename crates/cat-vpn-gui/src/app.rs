@@ -2,6 +2,7 @@ use crate::dbus_client::{run_dbus_bridge, HelperCommand, HelperEvent};
 use crate::desktop_theme::{detect_desktop_env, start_theme_watcher, DesktopTheme};
 use crate::global_menu::{start_global_menu, GlobalMenuCommand};
 use crate::tray::{spawn_tray, TrayCommand};
+use crate::ui::tokens;
 use crate::ui::window::MainController;
 use cat_vpn_core::ProfileStore;
 use gtk4::gdk;
@@ -184,13 +185,19 @@ fn load_css() {
 
 fn update_cutefish_palette(style: &adw::StyleManager, palette: &gtk4::CssProvider) {
     let css = if style.is_high_contrast() {
-        ""
+        String::new()
     } else if style.is_dark() {
-        "@define-color window_bg_color #2c2c2d;
-         @define-color card_bg_color #3c3c3e;"
+        format!(
+            "@define-color window_bg_color {};\n@define-color card_bg_color {};",
+            tokens::CUTEFISH_DARK_WINDOW_BG,
+            tokens::CUTEFISH_DARK_CARD_BG
+        )
     } else {
-        "@define-color window_bg_color #ffffff;
-         @define-color card_bg_color #f1f2f5;"
+        format!(
+            "@define-color window_bg_color {};\n@define-color card_bg_color {};",
+            tokens::CUTEFISH_LIGHT_WINDOW_BG,
+            tokens::CUTEFISH_LIGHT_CARD_BG
+        )
     };
-    palette.load_from_string(css);
+    palette.load_from_string(&css);
 }

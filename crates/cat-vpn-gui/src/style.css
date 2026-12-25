@@ -1,10 +1,32 @@
+/*
+ * Cat VPN design tokens.
+ *
+ * Colors: named GTK color tokens below. Use `@app_*` in rules instead of raw
+ * colors or direct alpha(@window_fg_color, ...) expressions.
+ * Geometry: spacing, margins, sizes and radius values live in `ui/tokens.rs`
+ * (GTK 4.14 CSS has no custom properties for lengths). Keep the values in the
+ * component rules below in sync with those Rust tokens.
+ * Menus: custom popovers must use `ui/menu.rs` (`.app-menu-item`).
+ */
+@define-color app_card_border alpha(@window_fg_color, 0.14);
+@define-color app_drawer_border alpha(@window_fg_color, 0.10);
+@define-color app_badge_bg alpha(@window_fg_color, 0.12);
+@define-color app_traffic_bg alpha(@window_fg_color, 0.04);
+@define-color app_metric_bg alpha(@window_fg_color, 0.08);
+@define-color app_hover_bg alpha(@window_fg_color, 0.10);
+@define-color app_active_bg alpha(@window_fg_color, 0.19);
+@define-color app_accent @accent_color;
+@define-color app_success @success_color;
+@define-color app_warning @warning_color;
+@define-color app_error @error_color;
+
 .action-strip {
     min-height: 28px;
 }
 
 .drawer-panel {
     background-color: @window_bg_color;
-    border-right: 1px solid alpha(@window_fg_color, 0.1);
+    border-right: 1px solid @app_drawer_border;
 }
 
 .drawer-header {
@@ -16,14 +38,14 @@
     font-weight: 700;
     padding: 1px 6px;
     border-radius: 999px;
-    background-color: alpha(@window_fg_color, 0.12);
+    background-color: @app_badge_bg;
 }
 
 .card,
 .boxed-list {
     background-color: transparent;
     box-shadow: none;
-    border: 1px solid alpha(@window_fg_color, 0.14);
+    border: 1px solid @app_card_border;
 }
 
 .hero-card {
@@ -47,19 +69,19 @@ row .subtitle {
 
 .connection-status.disconnected,
 .connection-status.error {
-    color: @error_color;
+    color: @app_error;
 }
 
 .connection-status.connecting {
-    color: @warning_color;
+    color: @app_warning;
 }
 
 .connection-status.connected {
-    color: @success_color;
+    color: @app_success;
 }
 
 .traffic-chart {
-    background-color: alpha(@window_fg_color, 0.04);
+    background-color: @app_traffic_bg;
     border-radius: 8px;
     padding: 8px 10px;
 }
@@ -71,17 +93,17 @@ row .subtitle {
 }
 
 .traffic-download {
-    color: @accent_color;
+    color: @app_accent;
 }
 
 .traffic-upload {
-    color: @success_color;
+    color: @app_success;
 }
 
 .metric-box {
     padding: 6px 8px;
     border-radius: 8px;
-    background-color: alpha(@window_fg_color, 0.08);
+    background-color: @app_metric_bg;
 }
 
 .metric-label {
@@ -104,4 +126,33 @@ row .subtitle {
 .custom-directives-view {
     font-family: monospace;
     font-size: 0.85em;
+}
+
+popover.app-menu > contents {
+    padding: 0;
+}
+
+button.app-menu-item {
+    min-height: 32px;
+    min-width: 40px;
+    padding: 0 12px;
+    border-radius: 6px;
+    font-weight: 400;
+}
+
+button.app-menu-item label {
+    font-weight: 400;
+}
+
+button.app-menu-item:hover {
+    background-color: @app_hover_bg;
+}
+
+button.app-menu-item:active {
+    background-color: @app_active_bg;
+}
+
+button.app-menu-item.error,
+button.app-menu-item.error label {
+    color: @app_error;
 }

@@ -1,4 +1,5 @@
 use crate::ui::protocol_forms::build_protocol_form;
+use crate::ui::tokens;
 use cat_vpn_core::{now_epoch_secs, validate_profile, OpenVpnConfig, VpnProfile, VpnProtocol};
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -123,10 +124,10 @@ pub fn build_profile_form_page(
         .hexpand(true)
         .build();
     let bottom_box = gtk4::Box::builder()
-        .margin_top(8)
-        .margin_bottom(12)
-        .margin_start(16)
-        .margin_end(16)
+        .margin_top(tokens::FORM_SAVE_MARGIN_TOP)
+        .margin_bottom(tokens::FORM_SAVE_MARGIN_BOTTOM)
+        .margin_start(tokens::FORM_MARGIN)
+        .margin_end(tokens::FORM_MARGIN)
         .build();
     bottom_box.append(&save_btn);
     toolbar_view.add_bottom_bar(&bottom_box);

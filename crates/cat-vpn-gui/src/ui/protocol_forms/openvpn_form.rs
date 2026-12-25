@@ -1,4 +1,5 @@
 use crate::secrets::{load_secret, KIND_KEY_PASSPHRASE, KIND_PASSWORD};
+use crate::ui::tokens;
 use cat_vpn_core::{parse_ovpn_summary, AuthMode, OpenVpnConfig, TlsKeyMode, TransportProto};
 use gtk4::gio;
 use gtk4::prelude::*;
@@ -204,7 +205,7 @@ impl OpenVpnForm {
             .css_classes(["custom-directives-view"])
             .build();
         let custom_scroll = gtk4::ScrolledWindow::builder()
-            .min_content_height(100)
+            .min_content_height(tokens::DIRECTIVE_EDITOR_MIN_HEIGHT)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&custom_view)
             .build();
@@ -223,10 +224,10 @@ impl OpenVpnForm {
             .build();
         let custom_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(6)
-            .margin_end(6)
+            .margin_top(tokens::SPACE_6)
+            .margin_bottom(tokens::SPACE_6)
+            .margin_start(tokens::SPACE_6)
+            .margin_end(tokens::SPACE_6)
             .build();
         custom_box.append(&custom_scroll);
         custom_row.add_row(&custom_box);

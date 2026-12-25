@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::tokens;
 
 pub(super) struct WindowUi {
     pub window: gtk4::ApplicationWindow,
@@ -17,8 +18,8 @@ impl WindowUi {
         let window = gtk4::ApplicationWindow::builder()
             .application(&ctrl.app)
             .title("Cat VPN")
-            .default_width(380)
-            .default_height(560)
+            .default_width(tokens::WINDOW_WIDTH)
+            .default_height(tokens::WINDOW_HEIGHT)
             .resizable(false)
             .decorated(true)
             .show_menubar(false)
@@ -27,7 +28,7 @@ impl WindowUi {
         window.set_titlebar(gtk4::Widget::NONE);
         window.set_decorated(true);
         window.set_resizable(false);
-        window.set_size_request(380, 560);
+        window.set_size_request(tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
         window.connect_maximized_notify(|win| {
             if win.is_maximized() {
                 win.unmaximize();
@@ -42,8 +43,8 @@ impl WindowUi {
             .pin_sidebar(false)
             .enable_hide_gesture(true)
             .enable_show_gesture(true)
-            .min_sidebar_width(236.0)
-            .max_sidebar_width(250.0)
+            .min_sidebar_width(tokens::SIDEBAR_MIN_WIDTH)
+            .max_sidebar_width(tokens::SIDEBAR_MAX_WIDTH)
             .content(&nav_view)
             .build();
         toast_overlay.set_child(Some(&split_view));
@@ -245,8 +246,16 @@ impl WindowUi {
                     if let Ok(x11_surface) = surface.downcast::<gdk4_x11::X11Surface>() {
                         let xid = x11_surface.xid() as u32;
                         let scale = win.scale_factor().max(1);
-                        let raw_w = if win.width() > 0 { win.width() } else { 380 };
-                        let raw_h = if win.height() > 0 { win.height() } else { 560 };
+                        let raw_w = if win.width() > 0 {
+                            win.width()
+                        } else {
+                            tokens::WINDOW_WIDTH
+                        };
+                        let raw_h = if win.height() > 0 {
+                            win.height()
+                        } else {
+                            tokens::WINDOW_HEIGHT
+                        };
                         let w = raw_w * scale;
                         let h = raw_h * scale;
                         if let Err(e) =

@@ -1,3 +1,4 @@
+use crate::ui::tokens;
 use cat_vpn_core::{AuthPromptKind, AuthPromptRequest};
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -35,17 +36,17 @@ pub fn present_auth_dialog(
 
     let dialog = adw::Dialog::builder()
         .title(title)
-        .content_width(340)
+        .content_width(tokens::DIALOG_WIDTH)
         .can_close(true)
         .build();
 
     let vbox = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(16)
-        .margin_bottom(16)
-        .margin_start(16)
-        .margin_end(16)
+        .spacing(tokens::DIALOG_SPACING)
+        .margin_top(tokens::DIALOG_MARGIN)
+        .margin_bottom(tokens::DIALOG_MARGIN)
+        .margin_start(tokens::DIALOG_MARGIN)
+        .margin_end(tokens::DIALOG_MARGIN)
         .build();
 
     let heading = gtk4::Label::builder()
@@ -167,9 +168,9 @@ pub fn present_auth_dialog(
 
     let btn_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(8)
+        .spacing(tokens::SPACE_8)
         .halign(gtk4::Align::End)
-        .margin_top(4)
+        .margin_top(tokens::DIALOG_ACTION_MARGIN_TOP)
         .build();
 
     let cancel_btn = gtk4::Button::builder().label("Cancel").build();
@@ -263,22 +264,22 @@ pub fn present_web_auth_dialog(
 ) -> adw::Dialog {
     let dialog = adw::Dialog::builder()
         .title("Browser Sign-in Required")
-        .content_width(340)
+        .content_width(tokens::DIALOG_WIDTH)
         .can_close(true)
         .build();
 
     let vbox = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(16)
-        .margin_bottom(16)
-        .margin_start(16)
-        .margin_end(16)
+        .spacing(tokens::DIALOG_SPACING)
+        .margin_top(tokens::DIALOG_MARGIN)
+        .margin_bottom(tokens::DIALOG_MARGIN)
+        .margin_start(tokens::DIALOG_MARGIN)
+        .margin_end(tokens::DIALOG_MARGIN)
         .build();
 
     let header_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(10)
+        .spacing(tokens::SPACE_10)
         .valign(gtk4::Align::Center)
         .build();
 
@@ -309,7 +310,7 @@ pub fn present_web_auth_dialog(
 
     let actions_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(8)
+        .spacing(tokens::SPACE_8)
         .build();
 
     let copy_btn = gtk4::Button::builder()
