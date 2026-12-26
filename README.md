@@ -9,10 +9,10 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 ## Features
 
 - Import OpenVPN `.ovpn` files and WireGuard `.conf` files or create profiles manually.
-- Manage multiple VPN profiles and connect from the main window or system tray.
+- Manage multiple VPN profiles, connect several OpenVPN or WireGuard profiles at the same time, and control each session from the main window or system tray.
 - OpenVPN authentication with username and password, client certificates, one-time passwords (OTP), and browser-based WEB_AUTH/SAML sign-in, including AWS Client VPN flows.
 - Live connection status, VPN IP, connection duration, traffic totals, and download/upload speed charts.
-- Connection logs with copy, export, and clear actions.
+- Connection logs with copy, export, and clear actions. Logs are prefixed with the profile and session ID, and credentials, auth tokens, and sign-in URLs are redacted automatically.
 - VPN engine management with package installation, repair, and removal through system authorization.
 - System, light, and dark appearance options, with native window decoration and global menu integration on supported desktops.
 - Close-to-tray behavior, desktop notifications, startup connection, and login autostart options. Cat VPN releases the window when possible and keeps the VPN session and recent traffic samples in memory.
@@ -64,10 +64,12 @@ cat-vpn
 ## Quick Start
 
 1. In **Settings**, install the engine for your VPN if needed. Open the navigation menu and choose **Import Profile** or **Add Manually**.
-2. Select a profile and click **Connect**.
+2. Select a profile and click **Connect**. Repeat for other profiles to run several VPN sessions concurrently; each profile can be disconnected independently.
 3. Complete any credentials, OTP, certificate passphrase, or browser sign-in prompts requested by the server.
 4. View connection information and live traffic on the home screen. Use **Connection Logs** for troubleshooting.
-5. Click **Disconnect** to end the connection. With **Minimize to System Tray** enabled, closing the window keeps the VPN connected.
+5. Click **Disconnect** to end a connection. With **Minimize to System Tray** enabled, closing the window keeps VPN sessions connected.
+
+Only one full-tunnel session can be active at a time. Connecting a second full-tunnel profile is rejected, while split-tunnel profiles can run alongside it. WireGuard sessions use per-session interfaces, routing tables, and firewall marks; OpenVPN sessions run separate management sockets. If the VPN server halts a session (for example, another login with the same user replaced it), Cat VPN reports the reason and does not auto-reconnect that session.
 
 Open **Settings** to manage the installed VPN engines, appearance, notifications, and startup behavior.
 
@@ -145,8 +147,9 @@ GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- \
 
 - Profiles are stored in `~/.local/share/cat-vpn/profiles/` by default. Settings are stored in `~/.config/cat-vpn/settings.json`. XDG directory overrides are respected.
 - Saved passwords and key passphrases are stored using the desktop Secret Service when available.
-- Use **Connection Logs** to inspect or export connection messages. For helper diagnostics, use `journalctl -u cat-vpn-helper.service` on a systemd-based installation.
-- Redact credentials, private keys, VPN endpoints, and other sensitive information before sharing diagnostic files.
+- Use **Connection Logs** to inspect or export connection messages. Exported logs redact passwords, usernames, WEB_AUTH/SAML URLs, and auth tokens, and include the profile name and session ID on each line. For helper diagnostics, use `journalctl -u cat-vpn-helper.service` on a systemd-based installation.
+- Profiles that use `redirect-gateway` (or WireGuard `0.0.0.0/0` / `::/0`) count as full-tunnel. Only one can be active at a time.
+- Old exported log files may still contain sensitive data from before redaction was added; delete them before sharing and prefer exporting a fresh log.
 
 ## Contributing
 
