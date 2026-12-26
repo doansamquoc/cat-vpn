@@ -7,6 +7,7 @@ use cat_vpn_core::{
     sanitize_wg_for_helper, ConnectPayload, ConnectRequest, ConnectionState, LogEntry, VpnProtocol,
     SECRET_KEY_WG_PRESHARED, SECRET_KEY_WG_PRIVATE,
 };
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
@@ -17,14 +18,24 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use uuid::Uuid;
 
-const WG_IFACE: &str = "catwg0";
-const WG_FWMARK: u32 = 51820;
-const WG_TABLE: u32 = 51820;
+const WG_IFACE_PREFIX: &str = "catwg";
+const WG_POLICY_BASE: u32 = 52000;
 const HANDSHAKE_STALE_SECS: u64 = 180;
 const HANDSHAKE_GRACE_SECS: u64 = 30;
 
+fn wg_iface(session_id: u64) -> String {
+    // Linux interface names are capped at 15 bytes.
+    format!("{WG_IFACE_PREFIX}{}", session_id % 10_000)
+}
+
+fn wg_table(session_id: u64) -> u32 {
+    WG_POLICY_BASE + (session_id % 10_000) as u32
+}
+
 struct WgSessionRuntime {
-    session_id: u64,
+    iface: String,
+    table: u32,
+    full_tunnel: bool,
     endpoint: String,
     peer_public_key: String,
     has_keepalive: bool,
@@ -34,13 +45,13 @@ struct WgSessionRuntime {
 }
 
 pub struct WireGuardBackend {
-    active: Arc<Mutex<Option<WgSessionRuntime>>>,
+    active: Arc<Mutex<HashMap<u64, WgSessionRuntime>>>,
 }
 
 impl WireGuardBackend {
     pub fn new() -> Self {
         Self {
-            active: Arc::new(Mutex::new(None)),
+            active: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -71,8 +82,6 @@ impl DynVpnBackend for WireGuardBackend {
         dns: Arc<DnsManager>,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
-            self.stop().await?;
-
             let cfg = match request.payload {
                 ConnectPayload::WireGuard { config } => config,
                 _ => return Err(BackendError::UnsupportedProtocol(request.protocol)),
@@ -95,9 +104,14 @@ impl DynVpnBackend for WireGuardBackend {
                 .map(String::as_str)
                 .filter(|s| !s.trim().is_empty());
 
-            let sanitized =
-                sanitize_wg_for_helper(&cfg, private_key, preshared_key, Some(WG_FWMARK))
-                    .map_err(|e| BackendError::FatalConfig(e.to_string()))?;
+            let fwmark = wg_table(session_id);
+            let table = wg_table(session_id);
+            let iface = wg_iface(session_id);
+            let sanitized = sanitize_wg_for_helper(&cfg, private_key, preshared_key, Some(fwmark))
+                .map_err(|e| BackendError::FatalConfig(e.to_string()))?;
+            let full_tunnel = is_full_tunnel_v4(&sanitized.allowed_ips)
+                || is_full_tunnel_v6(&sanitized.allowed_ips);
+            let has_other_full_tunnel = self.active.lock().await.values().any(|s| s.full_tunnel);
 
             let emit = move |event: BackendEvent| {
                 let _ = events.send(SessionEvent { session_id, event });
@@ -106,21 +120,27 @@ impl DynVpnBackend for WireGuardBackend {
             emit(BackendEvent::StateChanged {
                 state: ConnectionState::Connecting,
                 vpn_ip: None,
-                interface_name: Some(WG_IFACE.into()),
+                interface_name: Some(iface.clone()),
                 error_message: None,
             });
 
-            // Clean any leftover interface before creating a fresh one.
-            teardown_wg_interface(WG_IFACE, &dns).await;
-
             let run_dir = ensure_run_dir();
             let tmp_conf = run_dir.join(format!("wg-{}.conf", Uuid::new_v4()));
-            let setup_res =
-                setup_wg_interface(WG_IFACE, &tmp_conf, &sanitized, &dns, emit.clone()).await;
+            let manage_shared_rule = !has_other_full_tunnel;
+            let setup_res = setup_wg_interface(
+                &iface,
+                table,
+                &tmp_conf,
+                &sanitized,
+                &dns,
+                manage_shared_rule,
+                emit.clone(),
+            )
+            .await;
             let _ = fs::remove_file(&tmp_conf);
 
             if let Err(e) = setup_res {
-                teardown_wg_interface(WG_IFACE, &dns).await;
+                teardown_wg_interface(&iface, table, &dns, manage_shared_rule).await;
                 return Err(e);
             }
 
@@ -131,18 +151,18 @@ impl DynVpnBackend for WireGuardBackend {
 
             emit(BackendEvent::ProcessStarted {
                 pid: None,
-                interface_name: Some(WG_IFACE.into()),
+                interface_name: Some(iface.clone()),
             });
             emit(BackendEvent::StateChanged {
                 state: ConnectionState::Connected,
                 vpn_ip,
-                interface_name: Some(WG_IFACE.into()),
+                interface_name: Some(iface.clone()),
                 error_message: None,
             });
             emit(BackendEvent::Log(LogEntry {
                 timestamp_secs: now_epoch_secs(),
                 level: "INFO".into(),
-                message: format!("WireGuard interface {WG_IFACE} is up"),
+                message: format!("WireGuard interface {iface} is up"),
             }));
 
             let (cancel_tx, mut cancel_rx) = oneshot::channel();
@@ -152,6 +172,8 @@ impl DynVpnBackend for WireGuardBackend {
             let active_ref = Arc::clone(&self.active);
             let dns_clone = Arc::clone(&dns);
             let emit_mon = emit.clone();
+            let iface_mon = iface.clone();
+            let iface_state = iface.clone();
 
             let monitor_handle = tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_secs(2));
@@ -165,7 +187,7 @@ impl DynVpnBackend for WireGuardBackend {
                             break;
                         }
                         _ = ticker.tick() => {
-                            let dump = match run_wg_dump(WG_IFACE).await {
+                            let dump = match run_wg_dump(&iface_mon).await {
                                 Ok(output) => output,
                                 Err(e) => {
                                     emit_mon(BackendEvent::Log(LogEntry {
@@ -173,16 +195,21 @@ impl DynVpnBackend for WireGuardBackend {
                                         level: "WARN".into(),
                                         message: format!("WireGuard interface check failed: {e}"),
                                     }));
-                                    teardown_wg_interface(WG_IFACE, &dns_clone).await;
-                                    {
+                                    let remove_shared = {
                                         let mut guard = active_ref.lock().await;
-                                        if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
-                                            *guard = None;
-                                        }
-                                    }
+                                        guard.remove(&session_id);
+                                        guard.values().all(|s| !s.full_tunnel)
+                                    };
+                                    teardown_wg_interface(
+                                        &iface_mon,
+                                        table,
+                                        &dns_clone,
+                                        remove_shared,
+                                    )
+                                    .await;
                                     emit_mon(BackendEvent::SessionEnded {
                                         reason: SessionEndReason::UnexpectedExit(format!(
-                                            "WireGuard interface {WG_IFACE} disappeared: {e}"
+                                            "WireGuard interface {iface_mon} disappeared: {e}"
                                         )),
                                     });
                                     return;
@@ -217,13 +244,13 @@ impl DynVpnBackend for WireGuardBackend {
                                         emit_mon(BackendEvent::StateChanged {
                                             state: ConnectionState::Reconnecting,
                                             vpn_ip: None,
-                                            interface_name: Some(WG_IFACE.into()),
+                                            interface_name: Some(iface_state.clone()),
                                             error_message: Some("Refreshing stale WireGuard handshake…".into()),
                                         });
                                     }
                                     if !endpoint_clone.is_empty() {
                                         let _ = refresh_peer_endpoint(
-                                            WG_IFACE,
+                                            &iface_mon,
                                             &pubkey_clone,
                                             &endpoint_clone,
                                         )
@@ -234,7 +261,7 @@ impl DynVpnBackend for WireGuardBackend {
                                     emit_mon(BackendEvent::StateChanged {
                                         state: ConnectionState::Connected,
                                         vpn_ip: None,
-                                        interface_name: Some(WG_IFACE.into()),
+                                        interface_name: Some(iface_state.clone()),
                                         error_message: None,
                                     });
                                 }
@@ -245,21 +272,27 @@ impl DynVpnBackend for WireGuardBackend {
             });
 
             let mut guard = self.active.lock().await;
-            *guard = Some(WgSessionRuntime {
+            guard.insert(
                 session_id,
-                endpoint: sanitized.endpoint,
-                peer_public_key: sanitized.peer_public_key,
-                has_keepalive,
-                cancel_tx: Some(cancel_tx),
-                monitor_handle,
-                dns,
-            });
+                WgSessionRuntime {
+                    iface,
+                    table,
+                    full_tunnel,
+                    endpoint: sanitized.endpoint,
+                    peer_public_key: sanitized.peer_public_key,
+                    has_keepalive,
+                    cancel_tx: Some(cancel_tx),
+                    monitor_handle,
+                    dns,
+                },
+            );
             Ok(())
         })
     }
 
     fn submit_auth(
         &self,
+        _session_id: u64,
         _request_id: String,
         _username: String,
         _secret: String,
@@ -271,33 +304,27 @@ impl DynVpnBackend for WireGuardBackend {
         })
     }
 
-    fn on_network_change(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+    fn on_network_change(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
-            let (endpoint, pubkey, has_ka) = {
+            let (iface, endpoint, pubkey, has_ka) = {
                 let guard = self.active.lock().await;
-                let Some(s) = guard.as_ref() else {
+                let Some(s) = guard.get(&session_id) else {
                     return Ok(());
                 };
                 (
+                    s.iface.clone(),
                     s.endpoint.clone(),
                     s.peer_public_key.clone(),
                     s.has_keepalive,
                 )
             };
             if !endpoint.is_empty() {
-                let _ = refresh_peer_endpoint(WG_IFACE, &pubkey, &endpoint).await;
+                let _ = refresh_peer_endpoint(&iface, &pubkey, &endpoint).await;
             }
             if has_ka {
                 let _ = run_checked(
                     "wg",
-                    &[
-                        "set",
-                        WG_IFACE,
-                        "peer",
-                        &pubkey,
-                        "persistent-keepalive",
-                        "25",
-                    ],
+                    &["set", &iface, "peer", &pubkey, "persistent-keepalive", "25"],
                 )
                 .await;
             }
@@ -305,22 +332,24 @@ impl DynVpnBackend for WireGuardBackend {
         })
     }
 
-    fn on_system_resume(&self) -> BoxFuture<'_, Result<(), BackendError>> {
-        self.on_network_change()
+    fn on_system_resume(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
+        self.on_network_change(session_id)
     }
 
-    fn stop(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+    fn stop(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
             let existing = {
                 let mut guard = self.active.lock().await;
-                guard.take()
+                guard.remove(&session_id)
             };
             if let Some(mut session) = existing {
                 if let Some(tx) = session.cancel_tx.take() {
                     let _ = tx.send(());
                 }
                 let _ = tokio::time::timeout(Duration::from_secs(3), session.monitor_handle).await;
-                teardown_wg_interface(WG_IFACE, &session.dns).await;
+                let remove_shared = self.active.lock().await.values().all(|s| !s.full_tunnel);
+                teardown_wg_interface(&session.iface, session.table, &session.dns, remove_shared)
+                    .await;
             }
             Ok(())
         })
@@ -334,9 +363,10 @@ impl DynVpnBackend for WireGuardBackend {
         let iface = state
             .interface_name
             .clone()
-            .unwrap_or_else(|| WG_IFACE.to_string());
+            .unwrap_or_else(|| wg_iface(state.session_id));
+        let table = wg_table(state.session_id);
         Box::pin(async move {
-            teardown_wg_interface(&iface, &dns).await;
+            teardown_wg_interface(&iface, table, &dns, true).await;
             Ok(())
         })
     }
@@ -344,9 +374,11 @@ impl DynVpnBackend for WireGuardBackend {
 
 async fn setup_wg_interface<F>(
     iface: &str,
+    table: u32,
     tmp_conf: &Path,
     sanitized: &cat_vpn_core::SanitizedWireGuard,
     dns: &Arc<DnsManager>,
+    manage_shared_rule: bool,
     emit: F,
 ) -> Result<(), BackendError>
 where
@@ -389,8 +421,8 @@ where
 
     let full_v4 = is_full_tunnel_v4(&sanitized.allowed_ips);
     let full_v6 = is_full_tunnel_v6(&sanitized.allowed_ips);
-    let table_str = WG_TABLE.to_string();
-    let mark_str = WG_FWMARK.to_string();
+    let table_str = table.to_string();
+    let mark_str = table.to_string();
 
     if full_v4 {
         run_checked(
@@ -408,19 +440,21 @@ where
             ],
         )
         .await;
-        let _ = run_cmd(
-            "ip",
-            &[
-                "-4",
-                "rule",
-                "add",
-                "table",
-                "main",
-                "suppress_prefixlength",
-                "0",
-            ],
-        )
-        .await;
+        if manage_shared_rule {
+            let _ = run_cmd(
+                "ip",
+                &[
+                    "-4",
+                    "rule",
+                    "add",
+                    "table",
+                    "main",
+                    "suppress_prefixlength",
+                    "0",
+                ],
+            )
+            .await;
+        }
     }
 
     if full_v6 {
@@ -438,19 +472,21 @@ where
             ],
         )
         .await;
-        let _ = run_cmd(
-            "ip",
-            &[
-                "-6",
-                "rule",
-                "add",
-                "table",
-                "main",
-                "suppress_prefixlength",
-                "0",
-            ],
-        )
-        .await;
+        if manage_shared_rule {
+            let _ = run_cmd(
+                "ip",
+                &[
+                    "-6",
+                    "rule",
+                    "add",
+                    "table",
+                    "main",
+                    "suppress_prefixlength",
+                    "0",
+                ],
+            )
+            .await;
+        }
     }
 
     for cidr in &sanitized.allowed_ips {
@@ -482,10 +518,15 @@ where
     Ok(())
 }
 
-async fn teardown_wg_interface(iface: &str, dns: &DnsManager) {
+async fn teardown_wg_interface(
+    iface: &str,
+    table: u32,
+    dns: &DnsManager,
+    remove_shared_rule: bool,
+) {
     let _ = dns.revert(iface).await;
-    let table_str = WG_TABLE.to_string();
-    let mark_str = WG_FWMARK.to_string();
+    let table_str = table.to_string();
+    let mark_str = table.to_string();
     for flag in ["-4", "-6"] {
         let _ = run_cmd(
             "ip",
@@ -494,19 +535,21 @@ async fn teardown_wg_interface(iface: &str, dns: &DnsManager) {
             ],
         )
         .await;
-        let _ = run_cmd(
-            "ip",
-            &[
-                flag,
-                "rule",
-                "del",
-                "table",
-                "main",
-                "suppress_prefixlength",
-                "0",
-            ],
-        )
-        .await;
+        if remove_shared_rule {
+            let _ = run_cmd(
+                "ip",
+                &[
+                    flag,
+                    "rule",
+                    "del",
+                    "table",
+                    "main",
+                    "suppress_prefixlength",
+                    "0",
+                ],
+            )
+            .await;
+        }
         let _ = run_cmd("ip", &[flag, "route", "flush", "table", &table_str]).await;
     }
     let _ = run_cmd("ip", &["link", "del", "dev", iface]).await;

@@ -9,12 +9,14 @@ use tokio::sync::Mutex;
 
 const DEFAULT_RUN_DIR: &str = "/run/cat-vpn";
 const DEFAULT_DNS_STATE_FILE: &str = "dns-state.json";
+const SHARED_RESOLV_BACKUP: &str = "resolv.conf.catvpn-orig";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsConfig {
     pub interface: String,
     pub dns_servers: Vec<String>,
     pub search_domains: Vec<String>,
+    #[serde(default)]
     pub default_route: bool,
 }
 
@@ -23,6 +25,8 @@ struct DnsStateRecord {
     interface: String,
     method: String,
     backup_path: Option<PathBuf>,
+    #[serde(default)]
+    config: Option<DnsConfig>,
 }
 
 /// Manages DNS configuration and crash-safe restoration across all VPN backends.
@@ -81,6 +85,7 @@ impl DnsManager {
                 interface: cfg.interface.clone(),
                 method: "resolvectl".into(),
                 backup_path: None,
+                config: Some(cfg.clone()),
             })?;
             return Ok(());
         }
@@ -103,15 +108,14 @@ impl DnsManager {
                 interface: cfg.interface.clone(),
                 method: "resolvconf".into(),
                 backup_path: None,
+                config: Some(cfg.clone()),
             })?;
             return Ok(());
         }
 
-        // Atomic /etc/resolv.conf backup & update fallback
+        // Atomic merged /etc/resolv.conf fallback for multiple simultaneous sessions.
         let _ = create_private_dir(&self.run_dir);
-        let backup_path = self
-            .run_dir
-            .join(format!("resolv.conf.{}.bak", cfg.interface));
+        let backup_path = self.run_dir.join(SHARED_RESOLV_BACKUP);
         let prev_content = if Path::new("/etc/resolv.conf").exists() {
             let orig = fs::read_to_string("/etc/resolv.conf").ok();
             if !backup_path.exists() {
@@ -120,23 +124,28 @@ impl DnsManager {
                         .map_err(|e| format!("Failed to back up /etc/resolv.conf: {e}"))?;
                 }
             }
-            orig
+            fs::read_to_string(&backup_path).ok().or(orig)
         } else {
             None
         };
-        let rendered = format_resolv_conf(cfg, prev_content.as_deref());
-        let tmp_path = self.run_dir.join(format!("resolv.{}.tmp", cfg.interface));
+        let mut records = self.load_records();
+        records.insert(
+            cfg.interface.clone(),
+            DnsStateRecord {
+                interface: cfg.interface.clone(),
+                method: "resolv_conf".into(),
+                backup_path: Some(backup_path.clone()),
+                config: Some(cfg.clone()),
+            },
+        );
+        let rendered = render_records_resolv_conf(&records, prev_content.as_deref());
+        let tmp_path = self.run_dir.join("resolv.catvpn.tmp");
         write_private_file(&tmp_path, &rendered)
             .map_err(|e| format!("Failed to write temp resolv.conf: {e}"))?;
         let copy_res = fs::write("/etc/resolv.conf", rendered);
         let _ = fs::remove_file(&tmp_path);
         copy_res.map_err(|e| format!("Failed to update /etc/resolv.conf: {e}"))?;
-
-        self.save_record(DnsStateRecord {
-            interface: cfg.interface.clone(),
-            method: "resolv_conf".into(),
-            backup_path: Some(backup_path),
-        })?;
+        self.write_records(&records)?;
         Ok(())
     }
 
@@ -144,7 +153,32 @@ impl DnsManager {
         let _guard = self.lock.lock().await;
         let mut records = self.load_records();
         if let Some(rec) = records.remove(interface) {
-            revert_record(&rec).await;
+            if rec.method == "resolv_conf" {
+                let remaining_resolv: Vec<&DnsStateRecord> = records
+                    .values()
+                    .filter(|r| r.method == "resolv_conf")
+                    .collect();
+                if remaining_resolv.is_empty() {
+                    let backup = rec
+                        .backup_path
+                        .unwrap_or_else(|| self.run_dir.join(SHARED_RESOLV_BACKUP));
+                    if backup.exists() {
+                        if let Ok(orig) = fs::read_to_string(&backup) {
+                            let _ = fs::write("/etc/resolv.conf", orig);
+                        }
+                        let _ = fs::remove_file(&backup);
+                    }
+                } else {
+                    let backup = rec
+                        .backup_path
+                        .unwrap_or_else(|| self.run_dir.join(SHARED_RESOLV_BACKUP));
+                    let base = fs::read_to_string(&backup).ok();
+                    let rendered = render_records_resolv_conf(&records, base.as_deref());
+                    let _ = fs::write("/etc/resolv.conf", rendered);
+                }
+            } else {
+                revert_record(&rec).await;
+            }
             self.write_records(&records)?;
         } else {
             // Best-effort cleanup of legacy hook files if present.
@@ -163,13 +197,32 @@ impl DnsManager {
         let _guard = self.lock.lock().await;
         let records = self.load_records();
         let mut messages = Vec::new();
+        let mut restored_resolv = false;
         for (iface, rec) in records {
-            revert_record(&rec).await;
+            if rec.method == "resolv_conf" {
+                if !restored_resolv {
+                    let backup = rec
+                        .backup_path
+                        .clone()
+                        .unwrap_or_else(|| self.run_dir.join(SHARED_RESOLV_BACKUP));
+                    if backup.exists() {
+                        if let Ok(orig) = fs::read_to_string(&backup) {
+                            let _ = fs::write("/etc/resolv.conf", orig);
+                        }
+                        let _ = fs::remove_file(&backup);
+                    }
+                    restored_resolv = true;
+                }
+            } else {
+                revert_record(&rec).await;
+            }
             messages.push(format!(
                 "Restored leftover DNS state for interface '{iface}' (method: {})",
                 rec.method
             ));
         }
+        let legacy = self.run_dir.join(SHARED_RESOLV_BACKUP);
+        let _ = fs::remove_file(legacy);
         let _ = fs::remove_file(&self.state_path);
         messages
     }
@@ -231,6 +284,41 @@ async fn revert_record(rec: &DnsStateRecord) {
         }
         _ => {}
     }
+}
+
+fn render_records_resolv_conf(
+    records: &HashMap<String, DnsStateRecord>,
+    previous: Option<&str>,
+) -> String {
+    let mut entries: Vec<&DnsStateRecord> = records
+        .values()
+        .filter(|r| r.method == "resolv_conf")
+        .collect();
+    entries.sort_by(|a, b| a.interface.cmp(&b.interface));
+    let mut lines = Vec::new();
+    for rec in entries {
+        let Some(cfg) = rec.config.as_ref() else {
+            continue;
+        };
+        lines.push(format!("# Managed by Cat VPN ({})", rec.interface));
+        if !cfg.search_domains.is_empty() {
+            lines.push(format!("search {}", cfg.search_domains.join(" ")));
+        }
+        for ns in &cfg.dns_servers {
+            lines.push(format!("nameserver {ns}"));
+        }
+    }
+    if let Some(prev) = previous {
+        lines.push("# Previous resolver configuration:".to_string());
+        for line in prev.lines() {
+            lines.push(line.to_string());
+        }
+    }
+    let mut out = lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
 }
 
 fn format_resolv_conf(cfg: &DnsConfig, previous: Option<&str>) -> String {
@@ -358,6 +446,33 @@ mod tests {
         assert!(rendered.contains("nameserver 192.168.1.1"));
     }
 
+    #[test]
+    fn merges_multiple_resolv_conf_records_and_keeps_original() {
+        let mut records = HashMap::new();
+        for (iface, ns) in [("catwg1", "1.1.1.1"), ("catwg2", "8.8.8.8")] {
+            records.insert(
+                iface.to_string(),
+                DnsStateRecord {
+                    interface: iface.to_string(),
+                    method: "resolv_conf".into(),
+                    backup_path: None,
+                    config: Some(DnsConfig {
+                        interface: iface.to_string(),
+                        dns_servers: vec![ns.to_string()],
+                        search_domains: Vec::new(),
+                        default_route: false,
+                    }),
+                },
+            );
+        }
+        let rendered = render_records_resolv_conf(&records, Some("nameserver 192.168.1.1\n"));
+        assert!(rendered.contains("Managed by Cat VPN (catwg1)"));
+        assert!(rendered.contains("Managed by Cat VPN (catwg2)"));
+        assert!(rendered.contains("nameserver 1.1.1.1"));
+        assert!(rendered.contains("nameserver 8.8.8.8"));
+        assert!(rendered.contains("nameserver 192.168.1.1"));
+    }
+
     #[tokio::test]
     async fn persists_and_clears_dns_state_records() {
         let dir = temp_dir();
@@ -366,6 +481,7 @@ mod tests {
             interface: "catwg0".into(),
             method: "unknown_noop".into(),
             backup_path: None,
+            config: None,
         })
         .unwrap();
         assert!(mgr.state_path.exists());

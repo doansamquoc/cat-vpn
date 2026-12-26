@@ -7,9 +7,10 @@ set -eu
 ACTION="${script_type:-}"
 IFACE="${dev:-}"
 RUNTIME_DIR="/run/cat-vpn"
-BACKUP_FILE="${RUNTIME_DIR}/resolv.conf.${IFACE}.bak"
+SHARED_BACKUP="${RUNTIME_DIR}/resolv.conf.catvpn-orig"
+CONFIG_FILE="${RUNTIME_DIR}/dns-config.${IFACE}"
 METHOD_FILE="${RUNTIME_DIR}/dns-method.${IFACE}"
-TMP_RESOLV="${RUNTIME_DIR}/resolv.${IFACE}.tmp"
+TMP_RESOLV="${RUNTIME_DIR}/resolv.catvpn.tmp"
 
 [ -n "$IFACE" ] || exit 0
 mkdir -p "$RUNTIME_DIR"
@@ -84,20 +85,27 @@ apply_up() {
     fi
 
     echo "resolv_conf" > "$METHOD_FILE"
-    if [ -f /etc/resolv.conf ] && [ ! -f "$BACKUP_FILE" ]; then
-        cp -p /etc/resolv.conf "$BACKUP_FILE" 2>/dev/null || true
+    if [ -f /etc/resolv.conf ] && [ ! -f "$SHARED_BACKUP" ]; then
+        cp -p /etc/resolv.conf "$SHARED_BACKUP" 2>/dev/null || true
     fi
     {
-        echo "# Managed by Cat VPN (${IFACE}) - original backed up at ${BACKUP_FILE}"
         if [ -n "$DOMAINS" ]; then
             printf 'search %s\n' "$DOMAINS"
         fi
         for ns in $DNS_SERVERS; do
             printf 'nameserver %s\n' "$ns"
         done
-        if [ -f "$BACKUP_FILE" ]; then
+    } > "$CONFIG_FILE"
+    {
+        for f in "$RUNTIME_DIR"/dns-config.*; do
+            [ -f "$f" ] || continue
+            iface_name="${f##*/dns-config.}"
+            echo "# Managed by Cat VPN (${iface_name})"
+            cat "$f"
+        done
+        if [ -f "$SHARED_BACKUP" ]; then
             echo "# Previous resolver configuration:"
-            cat "$BACKUP_FILE"
+            cat "$SHARED_BACKUP"
         fi
     } > "$TMP_RESOLV"
     cat "$TMP_RESOLV" > /etc/resolv.conf 2>/dev/null || true
@@ -123,15 +131,32 @@ apply_down() {
             fi
             ;;
         resolv_conf)
-            if [ -f "$BACKUP_FILE" ]; then
-                cat "$BACKUP_FILE" > /etc/resolv.conf 2>/dev/null || true
-                rm -f "$BACKUP_FILE"
+            rm -f "$CONFIG_FILE"
+            if ls "$RUNTIME_DIR"/dns-config.* >/dev/null 2>&1; then
+                {
+                    for f in "$RUNTIME_DIR"/dns-config.*; do
+                        [ -f "$f" ] || continue
+                        iface_name="${f##*/dns-config.}"
+                        echo "# Managed by Cat VPN (${iface_name})"
+                        cat "$f"
+                    done
+                    if [ -f "$SHARED_BACKUP" ]; then
+                        echo "# Previous resolver configuration:"
+                        cat "$SHARED_BACKUP"
+                    fi
+                } > "$TMP_RESOLV"
+                cat "$TMP_RESOLV" > /etc/resolv.conf 2>/dev/null || true
+                rm -f "$TMP_RESOLV"
+            elif [ -f "$SHARED_BACKUP" ]; then
+                cat "$SHARED_BACKUP" > /etc/resolv.conf 2>/dev/null || true
+                rm -f "$SHARED_BACKUP"
             fi
             ;;
         *)
-            if [ -f "$BACKUP_FILE" ]; then
-                cat "$BACKUP_FILE" > /etc/resolv.conf 2>/dev/null || true
-                rm -f "$BACKUP_FILE"
+            rm -f "$CONFIG_FILE"
+            if [ -f "$SHARED_BACKUP" ]; then
+                cat "$SHARED_BACKUP" > /etc/resolv.conf 2>/dev/null || true
+                rm -f "$SHARED_BACKUP"
             fi
             ;;
     esac

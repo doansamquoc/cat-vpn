@@ -11,7 +11,7 @@ use crate::dbus_service::{now_epoch, DbusEventSink, HelperService};
 use crate::dns_manager::DnsManager;
 use crate::session_manager::SessionManager;
 use cat_vpn_core::{DBUS_BUS_NAME, DBUS_OBJECT_PATH};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{error, info};
@@ -34,7 +34,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session_manager = SessionManager::new(Arc::new(registry), dns, Arc::clone(&activity));
     session_manager.recover_orphans_on_startup().await;
 
-    let status_arc = session_manager.status_arc();
     let service = HelperService::new(Arc::clone(&session_manager), Arc::clone(&activity));
 
     let conn = zbus::ConnectionBuilder::system()?
@@ -65,9 +64,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             _ = idle_tick.tick() => {
-                let is_active = status_arc.lock().await.state.is_active();
+                let is_active = session_manager.any_active().await;
                 if !is_active {
-                    let elapsed = now_epoch().saturating_sub(activity.load(Ordering::Relaxed));
+                    let elapsed = now_epoch().saturating_sub(activity.load(std::sync::atomic::Ordering::Relaxed));
                     if elapsed >= IDLE_EXIT_SECS {
                         info!("Idle timeout reached ({elapsed}s), exiting cleanly");
                         break;

@@ -4,9 +4,10 @@ use crate::backend::{
 };
 use crate::dns_manager::{ensure_run_dir, write_private_file, DnsManager};
 use cat_vpn_core::{
-    AuthPromptRequest, ConnectRequest, ConnectionState, LogEntry, StatusSnapshot, VpnProtocol,
+    AuthPromptRequest, ConnectPayload, ConnectRequest, ConnectionState, LogEntry, StatusSnapshot,
+    VpnProtocol,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,7 +21,8 @@ const MAX_BACKOFF_SECS: u64 = 30;
 
 pub trait SessionEventSink: Send + Sync {
     fn on_status_changed(&self, snapshot: StatusSnapshot);
-    fn on_web_auth_required(&self, url: String);
+    fn on_sessions_changed(&self, snapshots: Vec<StatusSnapshot>);
+    fn on_web_auth_required(&self, session_id: u64, url: String);
     fn on_auth_prompt_required(&self, prompt: AuthPromptRequest);
     fn on_log(&self, entry: LogEntry);
 }
@@ -35,13 +37,18 @@ struct ActiveSessionMeta {
     reconnect_attempt: u32,
 }
 
+struct SessionEntry {
+    status: StatusSnapshot,
+    meta: Option<ActiveSessionMeta>,
+}
+
 pub struct SessionManager {
     registry: Arc<BackendRegistry>,
     dns: Arc<DnsManager>,
-    status: Arc<Mutex<StatusSnapshot>>,
     logs: Arc<Mutex<VecDeque<LogEntry>>>,
     op_lock: Arc<Mutex<()>>,
-    active_session: Arc<Mutex<Option<ActiveSessionMeta>>>,
+    sessions: Arc<Mutex<HashMap<u64, SessionEntry>>>,
+    pending_auth: Arc<Mutex<HashMap<String, u64>>>,
     next_session_id: Arc<AtomicU64>,
     last_activity_epoch: Arc<AtomicU64>,
     sink: Arc<Mutex<Option<Arc<dyn SessionEventSink>>>>,
@@ -59,10 +66,10 @@ impl SessionManager {
         Arc::new(Self {
             registry,
             dns,
-            status: Arc::new(Mutex::new(StatusSnapshot::default())),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
             op_lock: Arc::new(Mutex::new(())),
-            active_session: Arc::new(Mutex::new(None)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            pending_auth: Arc::new(Mutex::new(HashMap::new())),
             next_session_id: Arc::new(AtomicU64::new(0)),
             last_activity_epoch,
             sink: Arc::new(Mutex::new(None)),
@@ -81,10 +88,10 @@ impl SessionManager {
         Arc::new(Self {
             registry,
             dns,
-            status: Arc::new(Mutex::new(StatusSnapshot::default())),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
             op_lock: Arc::new(Mutex::new(())),
-            active_session: Arc::new(Mutex::new(None)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            pending_auth: Arc::new(Mutex::new(HashMap::new())),
             next_session_id: Arc::new(AtomicU64::new(0)),
             last_activity_epoch: Arc::new(AtomicU64::new(now_epoch())),
             sink: Arc::new(Mutex::new(None)),
@@ -97,12 +104,22 @@ impl SessionManager {
         *self.sink.lock().await = Some(sink);
     }
 
-    pub fn status_arc(&self) -> Arc<Mutex<StatusSnapshot>> {
-        Arc::clone(&self.status)
+    pub async fn get_status(&self) -> StatusSnapshot {
+        let map = self.sessions.lock().await;
+        primary_snapshot(&map)
     }
 
-    pub async fn get_status(&self) -> StatusSnapshot {
-        self.status.lock().await.clone()
+    pub async fn get_sessions(&self) -> Vec<StatusSnapshot> {
+        let map = self.sessions.lock().await;
+        sorted_snapshots(&map)
+    }
+
+    pub async fn any_active(&self) -> bool {
+        self.sessions
+            .lock()
+            .await
+            .values()
+            .any(|entry| entry.status.state.is_active())
     }
 
     pub async fn get_logs(&self) -> Vec<LogEntry> {
@@ -111,27 +128,77 @@ impl SessionManager {
 
     pub async fn connect(self: &Arc<Self>, request: ConnectRequest) -> Result<(), BackendError> {
         let _op = self.op_lock.lock().await;
-        self.stop_active_locked(false).await;
-        self.logs.lock().await.clear();
-        self.start_attempt_locked(request, 0).await
+        let duplicate_ids: Vec<u64> = self
+            .sessions
+            .lock()
+            .await
+            .values()
+            .filter(|entry| {
+                entry
+                    .meta
+                    .as_ref()
+                    .is_some_and(|meta| meta.request.profile_id == request.profile_id)
+                    || entry.status.profile_id.as_deref() == Some(request.profile_id.as_str())
+            })
+            .map(|entry| entry.status.session_id)
+            .collect();
+        for sid in duplicate_ids {
+            self.stop_session_locked(sid, false).await;
+        }
+        if request_is_full_tunnel(&request) {
+            let conflict = {
+                let map = self.sessions.lock().await;
+                map.values()
+                    .filter(|entry| entry.meta.is_some() && entry.status.state.is_active())
+                    .find(|entry| {
+                        entry
+                            .meta
+                            .as_ref()
+                            .is_some_and(|meta| request_is_full_tunnel(&meta.request))
+                    })
+                    .and_then(|entry| entry.status.profile_name.clone())
+            };
+            if let Some(other) = conflict {
+                return Err(BackendError::FatalConfig(format!(
+                    "Another full-tunnel VPN session ({other}) is active. Disconnect it or use a split-tunnel profile."
+                )));
+            }
+        }
+        let session_id = self.next_session_id.fetch_add(1, Ordering::SeqCst) + 1;
+        self.start_attempt_locked(session_id, request, 0).await
     }
 
     pub async fn disconnect(&self) -> Result<(), BackendError> {
         let _op = self.op_lock.lock().await;
-        self.stop_active_locked(true).await;
+        let ids = {
+            let map = self.sessions.lock().await;
+            let mut ids: Vec<u64> = map.keys().copied().collect();
+            ids.sort_unstable();
+            ids
+        };
+        for sid in ids {
+            self.stop_session_locked(sid, true).await;
+        }
+        Ok(())
+    }
+
+    pub async fn disconnect_session(&self, session_id: u64) -> Result<(), BackendError> {
+        let _op = self.op_lock.lock().await;
+        self.stop_session_locked(session_id, true).await;
         Ok(())
     }
 
     pub async fn disconnect_if_protocol(&self, proto: VpnProtocol) {
         let _op = self.op_lock.lock().await;
-        let matches = self
-            .active_session
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|s| s.protocol == proto);
-        if matches {
-            self.stop_active_locked(true).await;
+        let ids: Vec<u64> = {
+            let map = self.sessions.lock().await;
+            map.values()
+                .filter(|entry| entry.status.protocol == Some(proto))
+                .map(|entry| entry.status.session_id)
+                .collect()
+        };
+        for sid in ids {
+            self.stop_session_locked(sid, true).await;
         }
     }
 
@@ -141,83 +208,144 @@ impl SessionManager {
         username: String,
         secret: String,
     ) -> Result<(), BackendError> {
+        self.submit_auth_internal(None, request_id, username, secret)
+            .await
+    }
+
+    pub async fn submit_auth_for_session(
+        &self,
+        session_id: u64,
+        request_id: String,
+        username: String,
+        secret: String,
+    ) -> Result<(), BackendError> {
+        self.submit_auth_internal(Some(session_id), request_id, username, secret)
+            .await
+    }
+
+    async fn submit_auth_internal(
+        &self,
+        session_id: Option<u64>,
+        request_id: String,
+        username: String,
+        secret: String,
+    ) -> Result<(), BackendError> {
         self.touch();
+        let sid = match session_id {
+            Some(sid) => sid,
+            None => self
+                .pending_auth
+                .lock()
+                .await
+                .get(&request_id)
+                .copied()
+                .ok_or_else(|| BackendError::Management("No pending auth request".into()))?,
+        };
         let proto = self
-            .active_session
+            .sessions
             .lock()
             .await
-            .as_ref()
-            .map(|s| s.protocol)
+            .get(&sid)
+            .and_then(|entry| entry.status.protocol)
             .ok_or_else(|| BackendError::Management("No active VPN session".into()))?;
         let backend = self
             .registry
             .get(proto)
             .ok_or(BackendError::UnsupportedProtocol(proto))?;
-        backend.submit_auth(request_id, username, secret).await
+        let result = backend
+            .submit_auth(sid, request_id.clone(), username, secret)
+            .await;
+        if result.is_ok() {
+            self.pending_auth.lock().await.remove(&request_id);
+        }
+        result
     }
 
     pub async fn on_network_change(&self) {
-        let (proto, waiting_reconnect, wake) = {
-            let guard = self.active_session.lock().await;
-            let Some(s) = guard.as_ref() else {
-                return;
-            };
-            (
-                s.protocol,
-                s.waiting_reconnect,
-                Arc::clone(&s.reconnect_wake),
-            )
+        let targets: Vec<(u64, VpnProtocol, bool, Arc<Notify>)> = {
+            let map = self.sessions.lock().await;
+            map.values()
+                .filter_map(|entry| {
+                    let meta = entry.meta.as_ref()?;
+                    Some((
+                        meta.session_id,
+                        meta.protocol,
+                        meta.waiting_reconnect,
+                        Arc::clone(&meta.reconnect_wake),
+                    ))
+                })
+                .collect()
         };
-        if waiting_reconnect {
-            wake.notify_one();
-            return;
-        }
-        if let Some(backend) = self.registry.get(proto) {
-            self.record_log(LogEntry {
-                timestamp_secs: now_epoch(),
-                level: "INFO".into(),
-                message: "Network change detected; refreshing VPN tunnel".into(),
-            })
-            .await;
-            let _ = backend.on_network_change().await;
+        for (sid, proto, waiting_reconnect, wake) in targets {
+            if waiting_reconnect {
+                wake.notify_one();
+                continue;
+            }
+            if let Some(backend) = self.registry.get(proto) {
+                self.record_session_log(
+                    sid,
+                    LogEntry {
+                        timestamp_secs: now_epoch(),
+                        level: "INFO".into(),
+                        message: "Network change detected; refreshing VPN tunnel".into(),
+                    },
+                )
+                .await;
+                let _ = backend.on_network_change(sid).await;
+            }
         }
     }
 
     pub async fn on_system_resume(&self) {
-        let (proto, should_resume, waiting_reconnect, wake) = {
-            let guard = self.active_session.lock().await;
-            let Some(s) = guard.as_ref() else {
-                return;
-            };
-            (
-                s.protocol,
-                s.request.policy.reconnect_on_resume,
-                s.waiting_reconnect,
-                Arc::clone(&s.reconnect_wake),
-            )
+        let targets: Vec<(u64, VpnProtocol, bool, bool, Arc<Notify>)> = {
+            let map = self.sessions.lock().await;
+            map.values()
+                .filter_map(|entry| {
+                    let meta = entry.meta.as_ref()?;
+                    Some((
+                        meta.session_id,
+                        meta.protocol,
+                        meta.request.policy.reconnect_on_resume,
+                        meta.waiting_reconnect,
+                        Arc::clone(&meta.reconnect_wake),
+                    ))
+                })
+                .collect()
         };
-        if !should_resume {
-            return;
-        }
-        if waiting_reconnect {
-            wake.notify_one();
-            return;
-        }
-        if let Some(backend) = self.registry.get(proto) {
-            self.record_log(LogEntry {
-                timestamp_secs: now_epoch(),
-                level: "INFO".into(),
-                message: "System resumed from sleep; refreshing VPN tunnel".into(),
-            })
-            .await;
-            let _ = backend.on_system_resume().await;
+        for (sid, proto, should_resume, waiting_reconnect, wake) in targets {
+            if !should_resume {
+                continue;
+            }
+            if waiting_reconnect {
+                wake.notify_one();
+                continue;
+            }
+            if let Some(backend) = self.registry.get(proto) {
+                self.record_session_log(
+                    sid,
+                    LogEntry {
+                        timestamp_secs: now_epoch(),
+                        level: "INFO".into(),
+                        message: "System resumed from sleep; refreshing VPN tunnel".into(),
+                    },
+                )
+                .await;
+                let _ = backend.on_system_resume(sid).await;
+            }
         }
     }
 
     pub async fn recover_orphans_on_startup(&self) {
         if self.state_path.exists() {
             if let Ok(data) = fs::read_to_string(&self.state_path) {
-                if let Ok(state) = serde_json::from_str::<PersistedSessionState>(&data) {
+                let states: Vec<PersistedSessionState> = serde_json::from_str::<
+                    Vec<PersistedSessionState>,
+                >(&data)
+                .or_else(|_| {
+                    serde_json::from_str::<PersistedSessionState>(&data).map(|state| vec![state])
+                })
+                .unwrap_or_default();
+                for state in states {
                     tracing::info!(
                         protocol = ?state.protocol,
                         pid = ?state.pid,
@@ -236,39 +364,40 @@ impl SessionManager {
         }
     }
 
-    async fn stop_active_locked(&self, emit_disconnected: bool) {
-        let existing = {
-            let mut guard = self.active_session.lock().await;
-            guard.take()
-        };
+    async fn stop_session_locked(&self, session_id: u64, emit_disconnected: bool) {
+        if emit_disconnected {
+            let mut map = self.sessions.lock().await;
+            if let Some(entry) = map.get_mut(&session_id) {
+                if entry.status.state.is_active() {
+                    entry.status.state = ConnectionState::Disconnecting;
+                }
+            }
+            drop(map);
+            self.emit_current().await;
+        }
 
-        if let Some(mut meta) = existing {
+        let meta = {
+            let mut map = self.sessions.lock().await;
+            map.remove(&session_id).and_then(|entry| entry.meta)
+        };
+        self.purge_pending_auth(session_id).await;
+        if let Some(mut meta) = meta {
             if let Some(tx) = meta.reconnect_cancel_tx.take() {
                 let _ = tx.send(());
             }
-            if emit_disconnected {
-                let mut st = self.status.lock().await;
-                st.state = ConnectionState::Disconnecting;
-                let snap = st.clone();
-                drop(st);
-                self.emit_status(snap).await;
-            }
             if let Some(backend) = self.registry.get(meta.protocol) {
-                let _ = backend.stop().await;
+                let _ = backend.stop(meta.session_id).await;
             }
         }
-
-        self.clear_persisted_state();
-
+        self.remove_persisted_session(session_id);
         if emit_disconnected {
-            let snap = StatusSnapshot::default();
-            *self.status.lock().await = snap.clone();
-            self.emit_status(snap).await;
+            self.emit_current().await;
         }
     }
 
     fn start_attempt_locked<'a>(
         self: &'a Arc<Self>,
+        session_id: u64,
         request: ConnectRequest,
         reconnect_attempt: u32,
     ) -> crate::backend::BoxFuture<'a, Result<(), BackendError>> {
@@ -278,49 +407,47 @@ impl SessionManager {
                 .get(request.protocol)
                 .ok_or(BackendError::UnsupportedProtocol(request.protocol))?;
 
-            let session_id = self.next_session_id.fetch_add(1, Ordering::SeqCst) + 1;
             let wake = Arc::new(Notify::new());
-
+            let status = StatusSnapshot {
+                state: if reconnect_attempt > 0 {
+                    ConnectionState::Reconnecting
+                } else {
+                    ConnectionState::Connecting
+                },
+                session_id,
+                protocol: Some(request.protocol),
+                profile_id: Some(request.profile_id.clone()),
+                profile_name: Some(request.profile_name.clone()),
+                vpn_ip: None,
+                interface_name: None,
+                connected_since_epoch: None,
+                bytes_in: 0,
+                bytes_out: 0,
+                last_handshake_epoch: None,
+                reconnect_attempt,
+                auth_url: None,
+                error_message: None,
+                disconnect_reason: None,
+            };
             {
-                let mut guard = self.active_session.lock().await;
-                *guard = Some(ActiveSessionMeta {
+                let mut map = self.sessions.lock().await;
+                map.insert(
                     session_id,
-                    protocol: request.protocol,
-                    request: request.clone(),
-                    reconnect_cancel_tx: None,
-                    reconnect_wake: Arc::clone(&wake),
-                    waiting_reconnect: false,
-                    reconnect_attempt,
-                });
-            }
-
-            {
-                let mut st = self.status.lock().await;
-                *st = StatusSnapshot {
-                    state: if reconnect_attempt > 0 {
-                        ConnectionState::Reconnecting
-                    } else {
-                        ConnectionState::Connecting
+                    SessionEntry {
+                        status,
+                        meta: Some(ActiveSessionMeta {
+                            session_id,
+                            protocol: request.protocol,
+                            request: request.clone(),
+                            reconnect_cancel_tx: None,
+                            reconnect_wake: Arc::clone(&wake),
+                            waiting_reconnect: false,
+                            reconnect_attempt,
+                        }),
                     },
-                    session_id,
-                    protocol: Some(request.protocol),
-                    profile_id: Some(request.profile_id.clone()),
-                    profile_name: Some(request.profile_name.clone()),
-                    vpn_ip: None,
-                    interface_name: None,
-                    connected_since_epoch: None,
-                    bytes_in: 0,
-                    bytes_out: 0,
-                    last_handshake_epoch: None,
-                    reconnect_attempt,
-                    auth_url: None,
-                    error_message: None,
-                    disconnect_reason: None,
-                };
-                let snap = st.clone();
-                drop(st);
-                self.emit_status(snap).await;
+                );
             }
+            self.emit_current().await;
 
             let (tx, rx) = mpsc::unbounded_channel();
             let manager = Arc::clone(self);
@@ -339,18 +466,15 @@ impl SessionManager {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     {
-                        let mut guard = self.active_session.lock().await;
-                        if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
-                            *guard = None;
+                        let mut map = self.sessions.lock().await;
+                        if let Some(entry) = map.get_mut(&session_id) {
+                            entry.meta = None;
+                            entry.status.state = ConnectionState::Error;
+                            entry.status.error_message = Some(e.to_string());
                         }
                     }
-                    self.clear_persisted_state();
-                    let mut st = self.status.lock().await;
-                    st.state = ConnectionState::Error;
-                    st.error_message = Some(e.to_string());
-                    let snap = st.clone();
-                    drop(st);
-                    self.emit_status(snap).await;
+                    self.remove_persisted_session(session_id);
+                    self.emit_current().await;
                     Err(e)
                 }
             }
@@ -368,12 +492,11 @@ impl SessionManager {
             if sevt.session_id != session_id {
                 continue;
             }
-            let is_current = self
-                .active_session
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|s| s.session_id == session_id);
+            let is_current = {
+                let map = self.sessions.lock().await;
+                map.get(&session_id)
+                    .is_some_and(|entry| entry.meta.is_some())
+            };
             if !is_current {
                 continue;
             }
@@ -386,51 +509,56 @@ impl SessionManager {
                     interface_name,
                     error_message,
                 } => {
-                    if state == ConnectionState::Connected {
-                        let mut guard = self.active_session.lock().await;
-                        if let Some(meta) = guard.as_mut() {
-                            if meta.session_id == session_id {
+                    {
+                        let mut map = self.sessions.lock().await;
+                        let Some(entry) = map.get_mut(&session_id) else {
+                            continue;
+                        };
+                        if state == ConnectionState::Connected {
+                            if let Some(meta) = entry.meta.as_mut() {
                                 meta.reconnect_attempt = 0;
                             }
                         }
-                    }
-                    let mut st = self.status.lock().await;
-                    st.state = state;
-                    if vpn_ip.is_some() {
-                        st.vpn_ip = vpn_ip;
-                    }
-                    if interface_name.is_some() {
-                        st.interface_name = interface_name;
-                    }
-                    if state == ConnectionState::Connected {
-                        if st.connected_since_epoch.is_none() {
-                            st.connected_since_epoch = Some(now_epoch());
+                        entry.status.state = state;
+                        if vpn_ip.is_some() {
+                            entry.status.vpn_ip = vpn_ip;
                         }
-                        st.auth_url = None;
-                        st.reconnect_attempt = 0;
+                        if interface_name.is_some() {
+                            entry.status.interface_name = interface_name;
+                        }
+                        if state == ConnectionState::Connected {
+                            if entry.status.connected_since_epoch.is_none() {
+                                entry.status.connected_since_epoch = Some(now_epoch());
+                            }
+                            entry.status.auth_url = None;
+                            entry.status.reconnect_attempt = 0;
+                        }
+                        if !state.is_active() {
+                            entry.status.connected_since_epoch = None;
+                            entry.status.auth_url = None;
+                        }
+                        entry.status.error_message = error_message;
                     }
-                    if !state.is_active() {
-                        st.connected_since_epoch = None;
-                        st.auth_url = None;
-                    }
-                    st.error_message = error_message;
-                    let snap = st.clone();
-                    drop(st);
-                    self.emit_status(snap).await;
+                    self.emit_current().await;
                 }
                 BackendEvent::WebAuthRequired { url } => {
                     {
-                        let mut st = self.status.lock().await;
-                        st.auth_url = Some(url.clone());
-                        let snap = st.clone();
-                        drop(st);
-                        self.emit_status(snap).await;
+                        let mut map = self.sessions.lock().await;
+                        if let Some(entry) = map.get_mut(&session_id) {
+                            entry.status.auth_url = Some(url.clone());
+                        }
                     }
+                    self.emit_current().await;
                     if let Some(sink) = self.sink.lock().await.clone() {
-                        sink.on_web_auth_required(url);
+                        sink.on_web_auth_required(session_id, url);
                     }
                 }
-                BackendEvent::AuthPromptRequired(req) => {
+                BackendEvent::AuthPromptRequired(mut req) => {
+                    req.session_id = session_id;
+                    self.pending_auth
+                        .lock()
+                        .await
+                        .insert(req.request_id.clone(), session_id);
                     if let Some(sink) = self.sink.lock().await.clone() {
                         sink.on_auth_prompt_required(req);
                     }
@@ -440,21 +568,24 @@ impl SessionManager {
                     bytes_out,
                     last_handshake_epoch,
                 } => {
-                    let mut st = self.status.lock().await;
-                    st.bytes_in = bytes_in;
-                    st.bytes_out = bytes_out;
-                    if last_handshake_epoch.is_some() {
-                        st.last_handshake_epoch = last_handshake_epoch;
+                    {
+                        let mut map = self.sessions.lock().await;
+                        let Some(entry) = map.get_mut(&session_id) else {
+                            continue;
+                        };
+                        entry.status.bytes_in = bytes_in;
+                        entry.status.bytes_out = bytes_out;
+                        if last_handshake_epoch.is_some() {
+                            entry.status.last_handshake_epoch = last_handshake_epoch;
+                        }
                     }
-                    let snap = st.clone();
-                    drop(st);
-                    self.emit_status(snap).await;
+                    self.emit_current().await;
                 }
                 BackendEvent::ProcessStarted {
                     pid,
                     interface_name,
                 } => {
-                    self.persist_state(&PersistedSessionState {
+                    self.upsert_persisted_session(PersistedSessionState {
                         session_id,
                         protocol,
                         profile_id: profile_id.clone(),
@@ -464,10 +595,10 @@ impl SessionManager {
                     });
                 }
                 BackendEvent::Log(entry) => {
-                    self.record_log(entry).await;
+                    self.record_session_log(session_id, entry).await;
                 }
                 BackendEvent::SessionEnded { reason } => {
-                    self.clear_persisted_state();
+                    self.remove_persisted_session(session_id);
                     self.handle_session_ended(session_id, reason).await;
                     return;
                 }
@@ -478,43 +609,39 @@ impl SessionManager {
     async fn handle_session_ended(self: &Arc<Self>, session_id: u64, reason: SessionEndReason) {
         match reason {
             SessionEndReason::UserStopped => {
-                let mut guard = self.active_session.lock().await;
-                if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
-                    *guard = None;
-                }
-                drop(guard);
-                let snap = StatusSnapshot {
-                    disconnect_reason: Some("Disconnected by user".into()),
-                    ..Default::default()
+                let removed = {
+                    let mut map = self.sessions.lock().await;
+                    map.remove(&session_id)
                 };
-                *self.status.lock().await = snap.clone();
-                self.emit_status(snap).await;
+                if removed.is_some() {
+                    self.purge_pending_auth(session_id).await;
+                    self.emit_current().await;
+                }
             }
             SessionEndReason::FatalError(msg) | SessionEndReason::AuthFailed(msg) => {
-                let mut guard = self.active_session.lock().await;
-                if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
-                    *guard = None;
+                {
+                    let mut map = self.sessions.lock().await;
+                    if let Some(entry) = map.get_mut(&session_id) {
+                        entry.meta = None;
+                        entry.status.state = ConnectionState::Error;
+                        entry.status.connected_since_epoch = None;
+                        entry.status.auth_url = None;
+                        entry.status.error_message = Some(msg.clone());
+                        entry.status.disconnect_reason = Some(msg);
+                    }
                 }
-                drop(guard);
-                let mut st = self.status.lock().await;
-                st.state = ConnectionState::Error;
-                st.connected_since_epoch = None;
-                st.auth_url = None;
-                st.error_message = Some(msg.clone());
-                st.disconnect_reason = Some(msg);
-                let snap = st.clone();
-                drop(st);
-                self.emit_status(snap).await;
+                self.purge_pending_auth(session_id).await;
+                self.emit_current().await;
             }
             SessionEndReason::UnexpectedExit(msg) => {
                 let next_plan = {
-                    let mut guard = self.active_session.lock().await;
-                    let Some(meta) = guard.as_mut() else {
+                    let mut map = self.sessions.lock().await;
+                    let Some(entry) = map.get_mut(&session_id) else {
                         return;
                     };
-                    if meta.session_id != session_id {
+                    let Some(meta) = entry.meta.as_mut() else {
                         return;
-                    }
+                    };
                     let policy = &meta.request.policy;
                     let can_retry = policy.auto_reconnect
                         && (policy.max_reconnect_attempts == 0
@@ -529,44 +656,44 @@ impl SessionManager {
                         let req = meta.request.clone();
                         Some((attempt, req, cancel_rx, wake))
                     } else {
-                        *guard = None;
+                        entry.meta = None;
+                        entry.status.state = ConnectionState::Error;
+                        entry.status.connected_since_epoch = None;
+                        entry.status.auth_url = None;
+                        entry.status.error_message = Some(msg.clone());
+                        entry.status.disconnect_reason = Some(msg.clone());
                         None
                     }
                 };
 
                 let Some((attempt, req, cancel_rx, wake)) = next_plan else {
-                    let mut st = self.status.lock().await;
-                    st.state = ConnectionState::Error;
-                    st.connected_since_epoch = None;
-                    st.auth_url = None;
-                    st.error_message = Some(msg.clone());
-                    st.disconnect_reason = Some(msg);
-                    let snap = st.clone();
-                    drop(st);
-                    self.emit_status(snap).await;
+                    self.emit_current().await;
                     return;
                 };
 
                 let delay = compute_backoff_delay(self.backoff_base_ms, attempt - 1);
                 {
-                    let mut st = self.status.lock().await;
-                    st.state = ConnectionState::Reconnecting;
-                    st.connected_since_epoch = None;
-                    st.auth_url = None;
-                    st.reconnect_attempt = attempt;
-                    st.error_message = Some(msg.clone());
-                    let snap = st.clone();
-                    drop(st);
-                    self.emit_status(snap).await;
+                    let mut map = self.sessions.lock().await;
+                    if let Some(entry) = map.get_mut(&session_id) {
+                        entry.status.state = ConnectionState::Reconnecting;
+                        entry.status.connected_since_epoch = None;
+                        entry.status.auth_url = None;
+                        entry.status.reconnect_attempt = attempt;
+                        entry.status.error_message = Some(msg.clone());
+                    }
                 }
-                self.record_log(LogEntry {
-                    timestamp_secs: now_epoch(),
-                    level: "WARN".into(),
-                    message: format!(
-                        "{msg} — retrying in {}ms (attempt {attempt})",
-                        delay.as_millis()
-                    ),
-                })
+                self.emit_current().await;
+                self.record_session_log(
+                    session_id,
+                    LogEntry {
+                        timestamp_secs: now_epoch(),
+                        level: "WARN".into(),
+                        message: format!(
+                            "{msg} — retrying in {}ms (attempt {attempt})",
+                            delay.as_millis()
+                        ),
+                    },
+                )
                 .await;
 
                 tokio::select! {
@@ -579,12 +706,16 @@ impl SessionManager {
 
                 let _op = self.op_lock.lock().await;
                 let still_same = {
-                    let mut guard = self.active_session.lock().await;
-                    if let Some(meta) = guard.as_mut() {
-                        if meta.session_id == session_id {
-                            meta.waiting_reconnect = false;
-                            meta.reconnect_cancel_tx = None;
-                            true
+                    let mut map = self.sessions.lock().await;
+                    if let Some(entry) = map.get_mut(&session_id) {
+                        if let Some(meta) = entry.meta.as_mut() {
+                            if meta.session_id == session_id {
+                                meta.waiting_reconnect = false;
+                                meta.reconnect_cancel_tx = None;
+                                true
+                            } else {
+                                false
+                            }
                         } else {
                             false
                         }
@@ -593,16 +724,39 @@ impl SessionManager {
                     }
                 };
                 if still_same {
-                    let _ = self.start_attempt_locked(req, attempt).await;
+                    let _ = self.start_attempt_locked(session_id, req, attempt).await;
                 }
             }
         }
     }
 
-    async fn emit_status(&self, snapshot: StatusSnapshot) {
+    async fn purge_pending_auth(&self, session_id: u64) {
+        self.pending_auth
+            .lock()
+            .await
+            .retain(|_, sid| *sid != session_id);
+    }
+
+    async fn emit_current(&self) {
+        let (sessions, primary) = {
+            let map = self.sessions.lock().await;
+            (sorted_snapshots(&map), primary_snapshot(&map))
+        };
         if let Some(sink) = self.sink.lock().await.clone() {
-            sink.on_status_changed(snapshot);
+            sink.on_sessions_changed(sessions);
+            sink.on_status_changed(primary);
         }
+    }
+
+    async fn record_session_log(&self, session_id: u64, mut entry: LogEntry) {
+        let label = {
+            let map = self.sessions.lock().await;
+            map.get(&session_id)
+                .and_then(|e| e.status.profile_name.clone())
+                .unwrap_or_else(|| format!("session {session_id}"))
+        };
+        entry.message = format!("[{label}] {}", entry.message);
+        self.record_log(entry).await;
     }
 
     async fn record_log(&self, entry: LogEntry) {
@@ -618,19 +772,78 @@ impl SessionManager {
         }
     }
 
-    fn persist_state(&self, state: &PersistedSessionState) {
-        if let Ok(json) = serde_json::to_string(state) {
+    fn load_persisted_sessions(&self) -> Vec<PersistedSessionState> {
+        let Ok(data) = fs::read_to_string(&self.state_path) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<Vec<PersistedSessionState>>(&data)
+            .or_else(|_| {
+                serde_json::from_str::<PersistedSessionState>(&data).map(|state| vec![state])
+            })
+            .unwrap_or_default()
+    }
+
+    fn write_persisted_sessions(&self, states: &[PersistedSessionState]) {
+        if states.is_empty() {
+            let _ = fs::remove_file(&self.state_path);
+            return;
+        }
+        if let Ok(json) = serde_json::to_string(states) {
             let _ = write_private_file(&self.state_path, &json);
         }
     }
 
-    fn clear_persisted_state(&self) {
-        let _ = fs::remove_file(&self.state_path);
+    fn upsert_persisted_session(&self, state: PersistedSessionState) {
+        let mut states = self.load_persisted_sessions();
+        states.retain(|s| s.session_id != state.session_id);
+        states.push(state);
+        states.sort_by_key(|s| s.session_id);
+        self.write_persisted_sessions(&states);
+    }
+
+    fn remove_persisted_session(&self, session_id: u64) {
+        let mut states = self.load_persisted_sessions();
+        let before = states.len();
+        states.retain(|s| s.session_id != session_id);
+        if states.len() != before || states.is_empty() {
+            self.write_persisted_sessions(&states);
+        }
     }
 
     fn touch(&self) {
         self.last_activity_epoch
             .store(now_epoch(), Ordering::Relaxed);
+    }
+}
+
+fn sorted_snapshots(map: &HashMap<u64, SessionEntry>) -> Vec<StatusSnapshot> {
+    let mut list: Vec<StatusSnapshot> = map.values().map(|e| e.status.clone()).collect();
+    list.sort_by_key(|s| s.session_id);
+    list
+}
+
+fn primary_snapshot(map: &HashMap<u64, SessionEntry>) -> StatusSnapshot {
+    map.values()
+        .map(|entry| &entry.status)
+        .max_by_key(|status| (u8::from(status.state.is_active()), status.session_id))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn request_is_full_tunnel(request: &ConnectRequest) -> bool {
+    match &request.payload {
+        ConnectPayload::OpenVpn { raw_ovpn, .. } => raw_ovpn.lines().any(|line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') || trimmed.starts_with(';') {
+                return false;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            lower.starts_with("redirect-gateway") && !lower.contains("local")
+        }),
+        ConnectPayload::WireGuard { config } => config
+            .allowed_ips
+            .iter()
+            .any(|cidr| matches!(cidr.trim(), "0.0.0.0/0" | "::/0")),
     }
 }
 
@@ -663,17 +876,18 @@ mod tests {
     use cat_vpn_core::{
         ConnectPayload, ConnectionPolicy, WireGuardConfig, CONNECT_REQUEST_SCHEMA_VERSION,
     };
-    use std::collections::HashMap;
     use std::sync::atomic::AtomicUsize;
 
     struct RecordingSink {
         states: Mutex<Vec<StatusSnapshot>>,
+        sessions: Mutex<Vec<Vec<StatusSnapshot>>>,
     }
 
     impl RecordingSink {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 states: Mutex::new(Vec::new()),
+                sessions: Mutex::new(Vec::new()),
             })
         }
     }
@@ -684,12 +898,17 @@ mod tests {
                 guard.push(snapshot);
             }
         }
-        fn on_web_auth_required(&self, _url: String) {}
+        fn on_sessions_changed(&self, snapshots: Vec<StatusSnapshot>) {
+            if let Ok(mut guard) = self.sessions.try_lock() {
+                guard.push(snapshots);
+            }
+        }
+        fn on_web_auth_required(&self, _session_id: u64, _url: String) {}
         fn on_auth_prompt_required(&self, _prompt: AuthPromptRequest) {}
         fn on_log(&self, _entry: LogEntry) {}
     }
 
-    type MockSessionSender = Arc<Mutex<Option<(u64, mpsc::UnboundedSender<SessionEvent>)>>>;
+    type MockTxMap = Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<SessionEvent>>>>;
 
     struct MockBackend {
         proto: VpnProtocol,
@@ -697,7 +916,7 @@ mod tests {
         stops: Arc<AtomicUsize>,
         net_changes: Arc<AtomicUsize>,
         resumes: Arc<AtomicUsize>,
-        last_tx: MockSessionSender,
+        txs: MockTxMap,
         fail_first_unexpected: bool,
     }
 
@@ -709,7 +928,7 @@ mod tests {
                 stops: Arc::new(AtomicUsize::new(0)),
                 net_changes: Arc::new(AtomicUsize::new(0)),
                 resumes: Arc::new(AtomicUsize::new(0)),
-                last_tx: Arc::new(Mutex::new(None)),
+                txs: Arc::new(Mutex::new(HashMap::new())),
                 fail_first_unexpected: false,
             })
         }
@@ -729,9 +948,9 @@ mod tests {
         ) -> BoxFuture<'_, Result<(), BackendError>> {
             let count = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
             let fail_first = self.fail_first_unexpected;
-            let last_tx = Arc::clone(&self.last_tx);
+            let txs = Arc::clone(&self.txs);
             Box::pin(async move {
-                *last_tx.lock().await = Some((session_id, events.clone()));
+                txs.lock().await.insert(session_id, events.clone());
                 if fail_first && count == 1 {
                     let _ = events.send(SessionEvent {
                         session_id,
@@ -756,6 +975,7 @@ mod tests {
 
         fn submit_auth(
             &self,
+            _session_id: u64,
             _request_id: String,
             _username: String,
             _secret: String,
@@ -763,17 +983,17 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn on_network_change(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+        fn on_network_change(&self, _session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
             self.net_changes.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
 
-        fn on_system_resume(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+        fn on_system_resume(&self, _session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
             self.resumes.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
 
-        fn stop(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+        fn stop(&self, _session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
             self.stops.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
@@ -787,7 +1007,7 @@ mod tests {
         }
     }
 
-    fn make_req(proto: VpnProtocol, auto_reconnect: bool) -> ConnectRequest {
+    fn make_req_for(profile_id: &str, proto: VpnProtocol, auto_reconnect: bool) -> ConnectRequest {
         let payload = match proto {
             VpnProtocol::OpenVpn => ConnectPayload::OpenVpn {
                 raw_ovpn: "client\nremote 1.2.3.4 1194\n".into(),
@@ -795,13 +1015,16 @@ mod tests {
                 saved_username: None,
             },
             VpnProtocol::WireGuard => ConnectPayload::WireGuard {
-                config: WireGuardConfig::default(),
+                config: WireGuardConfig {
+                    allowed_ips: vec!["10.0.0.0/8".into()],
+                    ..WireGuardConfig::default()
+                },
             },
         };
         ConnectRequest {
             schema_version: CONNECT_REQUEST_SCHEMA_VERSION,
-            profile_id: "p1".into(),
-            profile_name: "Test".into(),
+            profile_id: profile_id.into(),
+            profile_name: format!("Test {profile_id}"),
             protocol: proto,
             payload,
             secrets: HashMap::new(),
@@ -811,6 +1034,10 @@ mod tests {
                 max_reconnect_attempts: 3,
             },
         }
+    }
+
+    fn make_req(proto: VpnProtocol, auto_reconnect: bool) -> ConnectRequest {
+        make_req_for("p1", proto, auto_reconnect)
     }
 
     fn temp_state_dir(name: &str) -> PathBuf {
@@ -844,11 +1071,15 @@ mod tests {
         mgr.connect(make_req(VpnProtocol::OpenVpn, true))
             .await
             .unwrap();
-        let (old_id, old_tx) = mock.last_tx.lock().await.clone().unwrap();
+        let (old_id, old_tx) = {
+            let txs = mock.txs.lock().await;
+            let (&sid, tx) = txs.iter().next().unwrap();
+            (sid, tx.clone())
+        };
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(mgr.get_status().await.state, ConnectionState::Connected);
 
-        // Start a second session and inject a stale Error event for session 1.
+        // Reconnecting the same profile replaces its session and rejects stale events.
         mgr.connect(make_req(VpnProtocol::OpenVpn, true))
             .await
             .unwrap();
@@ -869,12 +1100,73 @@ mod tests {
         assert_eq!(mock.net_changes.load(Ordering::SeqCst), 1);
         assert_eq!(mock.resumes.load(Ordering::SeqCst), 1);
 
-        // Unrelated protocol uninstall hook must not stop active OpenVPN session.
         mgr.disconnect_if_protocol(VpnProtocol::WireGuard).await;
         assert_eq!(mgr.get_status().await.state, ConnectionState::Connected);
 
         mgr.disconnect().await.unwrap();
         assert_eq!(mgr.get_status().await.state, ConnectionState::Disconnected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn keeps_multiple_sessions_connected_and_disconnects_one() {
+        let dir = temp_state_dir("multi");
+        let mock = MockBackend::new(VpnProtocol::WireGuard);
+        let mut reg = BackendRegistry::new();
+        reg.register(Arc::clone(&mock) as Arc<dyn DynVpnBackend>);
+        let mgr = SessionManager::new_for_test(
+            Arc::new(reg),
+            Arc::new(DnsManager::new_with_dir(dir.clone())),
+            dir.join("state.json"),
+            20,
+        );
+
+        mgr.connect(make_req_for("p1", VpnProtocol::WireGuard, true))
+            .await
+            .unwrap();
+        mgr.connect(make_req_for("p2", VpnProtocol::WireGuard, true))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let sessions = mgr.get_sessions().await;
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions
+            .iter()
+            .all(|s| s.state == ConnectionState::Connected));
+        let first_sid = sessions[0].session_id;
+
+        mgr.disconnect_session(first_sid).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let sessions = mgr.get_sessions().await;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].profile_id.as_deref(), Some("p2"));
+        assert_eq!(sessions[0].state, ConnectionState::Connected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rejects_a_second_full_tunnel_session() {
+        let dir = temp_state_dir("full_tunnel");
+        let mock = MockBackend::new(VpnProtocol::WireGuard);
+        let mut reg = BackendRegistry::new();
+        reg.register(Arc::clone(&mock) as Arc<dyn DynVpnBackend>);
+        let mgr = SessionManager::new_for_test(
+            Arc::new(reg),
+            Arc::new(DnsManager::new_with_dir(dir.clone())),
+            dir.join("state.json"),
+            20,
+        );
+        let mut full_req = make_req_for("p1", VpnProtocol::WireGuard, true);
+        if let ConnectPayload::WireGuard { config } = &mut full_req.payload {
+            config.allowed_ips = vec!["0.0.0.0/0".into(), "::/0".into()];
+        }
+        mgr.connect(full_req.clone()).await.unwrap();
+        let mut second = full_req.clone();
+        second.profile_id = "p2".into();
+        second.profile_name = "Test p2".into();
+        let err = mgr.connect(second).await.unwrap_err().to_string();
+        assert!(err.contains("full-tunnel"), "{err}");
+        assert_eq!(mgr.get_sessions().await.len(), 1);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -887,7 +1179,7 @@ mod tests {
             stops: Arc::new(AtomicUsize::new(0)),
             net_changes: Arc::new(AtomicUsize::new(0)),
             resumes: Arc::new(AtomicUsize::new(0)),
-            last_tx: Arc::new(Mutex::new(None)),
+            txs: Arc::new(Mutex::new(HashMap::new())),
             fail_first_unexpected: true,
         });
         let mut reg = BackendRegistry::new();
@@ -906,8 +1198,11 @@ mod tests {
         assert_eq!(mock.starts.load(Ordering::SeqCst), 2);
         assert_eq!(mgr.get_status().await.state, ConnectionState::Connected);
 
-        // Auth failure must stop immediately without retrying.
-        let (sid, tx) = mock.last_tx.lock().await.clone().unwrap();
+        let (sid, tx) = {
+            let txs = mock.txs.lock().await;
+            let (&sid, tx) = txs.iter().next().unwrap();
+            (sid, tx.clone())
+        };
         let _ = tx.send(SessionEvent {
             session_id: sid,
             event: BackendEvent::SessionEnded {

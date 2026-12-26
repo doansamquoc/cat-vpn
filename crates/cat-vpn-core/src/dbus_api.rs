@@ -135,6 +135,8 @@ pub enum AuthPromptKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthPromptRequest {
+    #[serde(default)]
+    pub session_id: u64,
     pub request_id: String,
     pub kind: AuthPromptKind,
     pub prompt: String,

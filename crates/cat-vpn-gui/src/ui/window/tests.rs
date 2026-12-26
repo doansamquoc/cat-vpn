@@ -205,6 +205,7 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
         settle();
         assert!(ctrl.ui.borrow().is_none());
         ctrl.handle_helper_event(HelperEvent::AuthPromptRequired(AuthPromptRequest {
+            session_id: 0,
             request_id: "test".into(),
             kind,
             prompt: String::new(),
@@ -229,7 +230,10 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
     // A non-HTTP fixture exercises the browser prompt without opening a browser.
     ctrl.hide_to_tray();
     settle();
-    ctrl.handle_helper_event(HelperEvent::WebAuthRequired("test:offline".into()));
+    ctrl.handle_helper_event(HelperEvent::SessionWebAuthRequired {
+        session_id: 0,
+        url: "test:offline".into(),
+    });
     assert!(ctrl.visible());
     let sign_in = ctrl
         .active_web_auth_dialog

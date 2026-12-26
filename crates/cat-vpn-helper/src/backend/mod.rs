@@ -98,16 +98,17 @@ pub trait DynVpnBackend: Send + Sync {
 
     fn submit_auth(
         &self,
+        session_id: u64,
         request_id: String,
         username: String,
         secret: String,
     ) -> BoxFuture<'_, Result<(), BackendError>>;
 
-    fn on_network_change(&self) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn on_network_change(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>>;
 
-    fn on_system_resume(&self) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn on_system_resume(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>>;
 
-    fn stop(&self) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn stop(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>>;
 
     fn cleanup_orphan(
         &self,

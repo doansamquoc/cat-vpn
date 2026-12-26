@@ -365,7 +365,7 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
         .enumerate()
         .map(|(i, p)| {
             let mut props = base_item_props(&p.name, true);
-            props.insert("toggle-type".into(), owned_str("radio"));
+            props.insert("toggle-type".into(), owned_str("checkmark"));
             props.insert(
                 "toggle-state".into(),
                 owned_i32(if p.active { 1 } else { 0 }),

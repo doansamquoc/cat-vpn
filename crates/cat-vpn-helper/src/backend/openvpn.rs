@@ -55,13 +55,13 @@ struct SessionRuntime {
 }
 
 pub struct OpenVpnBackend {
-    active: Arc<Mutex<Option<SessionRuntime>>>,
+    active: Arc<Mutex<HashMap<u64, SessionRuntime>>>,
 }
 
 impl OpenVpnBackend {
     pub fn new() -> Self {
         Self {
-            active: Arc::new(Mutex::new(None)),
+            active: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -85,8 +85,6 @@ impl DynVpnBackend for OpenVpnBackend {
         _dns: Arc<DnsManager>,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
-            self.stop().await?;
-
             let (raw_ovpn, sso_skip_initial_auth, saved_username) = match request.payload {
                 ConnectPayload::OpenVpn {
                     raw_ovpn,
@@ -182,11 +180,14 @@ impl DynVpnBackend for OpenVpnBackend {
                 let _ = fs::remove_file(&config_path);
                 let _ = fs::remove_file(&mgmt_sock_path);
 
-                // Only clear `active` if this task still owns the current session slot.
+                // Only clear this session's slot; other profiles keep running.
                 {
                     let mut guard = active_ref.lock().await;
-                    if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
-                        *guard = None;
+                    if guard
+                        .get(&session_id)
+                        .is_some_and(|s| s.session_id == session_id)
+                    {
+                        guard.remove(&session_id);
                     }
                 }
 
@@ -194,14 +195,17 @@ impl DynVpnBackend for OpenVpnBackend {
             });
 
             let mut guard = self.active.lock().await;
-            *guard = Some(SessionRuntime {
+            guard.insert(
                 session_id,
-                cancel_tx: Some(cancel_tx),
-                mgmt_cmd_tx,
-                pending_prompts,
-                waiting_browser_auth,
-                task_handle,
-            });
+                SessionRuntime {
+                    session_id,
+                    cancel_tx: Some(cancel_tx),
+                    mgmt_cmd_tx,
+                    pending_prompts,
+                    waiting_browser_auth,
+                    task_handle,
+                },
+            );
 
             Ok(())
         })
@@ -209,13 +213,14 @@ impl DynVpnBackend for OpenVpnBackend {
 
     fn submit_auth(
         &self,
+        session_id: u64,
         request_id: String,
         username: String,
         secret: String,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
             let guard = self.active.lock().await;
-            let session = guard.as_ref().ok_or_else(|| {
+            let session = guard.get(&session_id).ok_or_else(|| {
                 BackendError::Management(
                     "No active VPN connection waiting for authentication".into(),
                 )
@@ -292,10 +297,10 @@ impl DynVpnBackend for OpenVpnBackend {
         })
     }
 
-    fn on_network_change(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+    fn on_network_change(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
             let guard = self.active.lock().await;
-            if let Some(session) = guard.as_ref() {
+            if let Some(session) = guard.get(&session_id) {
                 if !session.waiting_browser_auth.load(Ordering::Relaxed) {
                     let _ = session.mgmt_cmd_tx.send("signal SIGUSR1".to_string());
                 }
@@ -304,15 +309,15 @@ impl DynVpnBackend for OpenVpnBackend {
         })
     }
 
-    fn on_system_resume(&self) -> BoxFuture<'_, Result<(), BackendError>> {
-        self.on_network_change()
+    fn on_system_resume(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
+        self.on_network_change(session_id)
     }
 
-    fn stop(&self) -> BoxFuture<'_, Result<(), BackendError>> {
+    fn stop(&self, session_id: u64) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
             let existing = {
                 let mut guard = self.active.lock().await;
-                guard.take()
+                guard.remove(&session_id)
             };
             if let Some(mut session) = existing {
                 let _ = session.mgmt_cmd_tx.send("signal SIGTERM".to_string());
@@ -596,6 +601,7 @@ where
                                             PendingPrompt::CrText,
                                         );
                                         emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                            session_id: 0,
                                             request_id: req_id,
                                             kind: AuthPromptKind::OtpChallenge,
                                             prompt,
@@ -644,6 +650,7 @@ where
                                                 },
                                             );
                                             emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                                session_id: 0,
                                                 request_id: req_id,
                                                 kind: AuthPromptKind::OtpChallenge,
                                                 prompt: if challenge_text.is_empty() {
@@ -684,6 +691,7 @@ where
                                             let req_id = Uuid::new_v4().to_string();
                                             pending_prompts.lock().await.insert(req_id.clone(), PendingPrompt::PrivateKeyPassphrase);
                                             emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                                session_id: 0,
                                                 request_id: req_id,
                                                 kind: AuthPromptKind::PrivateKeyPassphrase,
                                                 prompt: if key_failed_once {
@@ -746,6 +754,7 @@ where
                                                 PendingPrompt::UserPass { kind },
                                             );
                                             emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                                session_id: 0,
                                                 request_id: req_id,
                                                 kind: AuthPromptKind::UserPass,
                                                 prompt: "Enter VPN credentials".into(),
@@ -762,6 +771,7 @@ where
                                                 PendingPrompt::UserPass { kind },
                                             );
                                             emit(BackendEvent::AuthPromptRequired(AuthPromptRequest {
+                                                session_id: 0,
                                                 request_id: req_id,
                                                 kind: AuthPromptKind::UserPass,
                                                 prompt: "Authentication failed. Re-enter credentials:".into(),

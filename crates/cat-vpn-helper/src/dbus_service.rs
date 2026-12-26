@@ -36,11 +36,24 @@ impl SessionEventSink for DbusEventSink {
         });
     }
 
-    fn on_web_auth_required(&self, url: String) {
+    fn on_sessions_changed(&self, snapshots: Vec<StatusSnapshot>) {
+        let conn = self.conn.clone();
+        tokio::spawn(async move {
+            if let (Ok(ctxt), Ok(json)) = (
+                SignalContext::new(&conn, cat_vpn_core::DBUS_OBJECT_PATH),
+                serde_json::to_string(&snapshots),
+            ) {
+                let _ = HelperService::sessions_changed(&ctxt, json).await;
+            }
+        });
+    }
+
+    fn on_web_auth_required(&self, session_id: u64, url: String) {
         let conn = self.conn.clone();
         tokio::spawn(async move {
             if let Ok(ctxt) = SignalContext::new(&conn, cat_vpn_core::DBUS_OBJECT_PATH) {
-                let _ = HelperService::web_auth_required(&ctxt, url).await;
+                let _ = HelperService::web_auth_required(&ctxt, url.clone()).await;
+                let _ = HelperService::session_web_auth_required(&ctxt, session_id, url).await;
             }
         });
     }
@@ -175,6 +188,20 @@ impl HelperService {
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
+    async fn disconnect_session(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+        session_id: u64,
+    ) -> zbus::fdo::Result<()> {
+        self.touch();
+        self.authorize(conn, &hdr).await?;
+        self.session_manager
+            .disconnect_session(session_id)
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
     async fn submit_auth(
         &self,
         #[zbus(connection)] conn: &Connection,
@@ -191,10 +218,33 @@ impl HelperService {
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
+    async fn submit_auth_session(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+        session_id: u64,
+        request_id: String,
+        username: String,
+        secret: String,
+    ) -> zbus::fdo::Result<()> {
+        self.touch();
+        self.authorize(conn, &hdr).await?;
+        self.session_manager
+            .submit_auth_for_session(session_id, request_id, username, secret)
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
     async fn get_status(&self) -> zbus::fdo::Result<String> {
         self.touch();
         let st = self.session_manager.get_status().await;
         serde_json::to_string(&st).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
+    async fn get_sessions(&self) -> zbus::fdo::Result<String> {
+        self.touch();
+        let sessions = self.session_manager.get_sessions().await;
+        serde_json::to_string(&sessions).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
     async fn get_logs(&self) -> zbus::fdo::Result<String> {
@@ -249,7 +299,17 @@ impl HelperService {
     async fn status_changed(ctxt: &SignalContext<'_>, status_json: String) -> zbus::Result<()>;
 
     #[zbus(signal)]
+    async fn sessions_changed(ctxt: &SignalContext<'_>, sessions_json: String) -> zbus::Result<()>;
+
+    #[zbus(signal)]
     async fn web_auth_required(ctxt: &SignalContext<'_>, url: String) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn session_web_auth_required(
+        ctxt: &SignalContext<'_>,
+        session_id: u64,
+        url: String,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn auth_prompt_required(

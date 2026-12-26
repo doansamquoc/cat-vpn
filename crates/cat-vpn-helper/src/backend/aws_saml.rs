@@ -6,6 +6,9 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 const MAX_HTTP_BYTES: usize = 256 * 1024;
+// AWS Client VPN redirects SAML to a fixed local port, so only one browser
+// sign-in can be served at a time across OpenVPN sessions.
+static SAML_CALLBACK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const SUCCESS_HTML: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cat VPN</title><style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f6f5f4;color:#241f31}main{background:#fff;padding:2rem 2.5rem;border-radius:16px;box-shadow:0 4px 24px rgba(0,0,0,.08);text-align:center;max-width:420px}h1{margin:0 0 .5rem;font-size:1.35rem}p{margin:0;color:#5e5c64;line-height:1.5}</style></head><body><main><h1>Authentication Received</h1><p>Cat VPN is finishing your connection. You can safely close this browser tab.</p></main></body></html>";
 
@@ -16,6 +19,9 @@ pub async fn await_saml_callback(
     bind_addr: &str,
     mut cancel_rx: oneshot::Receiver<()>,
 ) -> Result<String, BackendError> {
+    let _callback_guard = SAML_CALLBACK_LOCK
+        .try_lock()
+        .map_err(|_| BackendError::Saml("Another browser sign-in is already in progress".into()))?;
     let listener = TcpListener::bind(bind_addr)
         .await
         .map_err(|e| BackendError::Saml(format!("Failed to bind {bind_addr}: {e}")))?;

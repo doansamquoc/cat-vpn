@@ -19,8 +19,8 @@ use crate::ui::profile_form::build_profile_form_page;
 use crate::ui::settings_page::{apply_theme, EngineActionCallbacks, SettingsPage};
 use cat_vpn_core::{
     import_profile_file, now_epoch_secs, validate_auth_url, AppSettings, AuthMode, AuthPromptKind,
-    ConnectRequest, ConnectionState, LogEntry, ProfileSource, ProfileStore, StatusSnapshot,
-    VpnProfile, VpnProtocol,
+    AuthPromptRequest, ConnectRequest, ConnectionState, LogEntry, ProfileSource, ProfileStore,
+    StatusSnapshot, VpnProfile, VpnProtocol,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -29,7 +29,7 @@ use ksni::Handle as TrayHandle;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use tracing::{error, warn};
 use uuid::Uuid;
@@ -43,10 +43,11 @@ struct ControllerState {
     selected_profile_id: Option<Uuid>,
     settings: AppSettings,
     desktop_theme: DesktopTheme,
+    sessions: BTreeMap<u64, StatusSnapshot>,
     status: StatusSnapshot,
     logs: VecDeque<LogEntry>,
     uptime_timer: Option<glib::SourceId>,
-    last_notified_state: ConnectionState,
+    pending_auth_prompts: VecDeque<AuthPromptRequest>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -72,7 +73,9 @@ pub struct MainController {
     global_menu_handle: Option<GlobalMenuHandle>,
     x11_xid: Rc<RefCell<Option<u32>>>,
     active_web_auth_dialog: RefCell<Option<adw::Dialog>>,
+    active_web_auth_session: Cell<Option<u64>>,
     active_auth_dialog: RefCell<Option<ActiveAuthDialog>>,
+    active_auth_session: Cell<Option<u64>>,
 }
 
 impl MainController {
@@ -105,10 +108,11 @@ impl MainController {
             selected_profile_id,
             settings,
             desktop_theme: initial_desktop_theme,
+            sessions: BTreeMap::new(),
             status: StatusSnapshot::default(),
             logs: VecDeque::new(),
             uptime_timer: None,
-            last_notified_state: ConnectionState::Disconnected,
+            pending_auth_prompts: VecDeque::new(),
         });
 
         let ctrl = Rc::new(Self {
@@ -124,7 +128,9 @@ impl MainController {
             global_menu_handle,
             x11_xid: Rc::default(),
             active_web_auth_dialog: RefCell::default(),
+            active_web_auth_session: Cell::new(None),
             active_auth_dialog: RefCell::default(),
+            active_auth_session: Cell::new(None),
         });
 
         // Listen to D-Bus Helper Events on GTK main loop
@@ -309,7 +315,7 @@ impl MainController {
         };
         let st = self.state.borrow();
         ui.main_page
-            .update_profiles(&st.profiles, st.selected_profile_id);
+            .update_profiles(&st.profiles, st.selected_profile_id, &st.sessions);
         drop(st);
         self.refresh_status();
     }
@@ -329,19 +335,40 @@ impl MainController {
 
     fn sync_tray(&self) {
         let st = self.state.borrow();
-        let state = st.status.state;
-        let active_name = st.status.profile_name.clone();
-        let visible = self.visible();
-        let selected_id = st.selected_profile_id;
-        let items: Vec<TrayProfileItem> = st
-            .profiles
-            .iter()
-            .map(|p| TrayProfileItem {
-                id: p.id,
-                name: p.name.clone(),
-                active: selected_id == Some(p.id),
-            })
+        let primary = st
+            .sessions
+            .values()
+            .max_by_key(|s| (u8::from(s.state.is_active()), s.session_id))
+            .cloned()
+            .unwrap_or_else(|| st.status.clone());
+        let state = primary.state;
+        let active_names: Vec<String> = st
+            .sessions
+            .values()
+            .filter(|s| s.state.is_active())
+            .filter_map(|s| s.profile_name.clone())
             .collect();
+        let active_name = if active_names.is_empty() {
+            None
+        } else {
+            Some(active_names.join(" + "))
+        };
+        let visible = self.visible();
+        let items: Vec<TrayProfileItem> =
+            st.profiles
+                .iter()
+                .map(|p| {
+                    let pid = p.id.to_string();
+                    let active = st.sessions.values().any(|s| {
+                        s.state.is_active() && s.profile_id.as_deref() == Some(pid.as_str())
+                    });
+                    TrayProfileItem {
+                        id: p.id,
+                        name: p.name.clone(),
+                        active,
+                    }
+                })
+                .collect();
         drop(st);
 
         if let Some(handle) = self.tray_handle.clone() {
@@ -393,22 +420,68 @@ impl MainController {
         }
     }
 
-    fn dismiss_active_auth_dialog(&self) {
-        if let Some(dlg) = self.active_auth_dialog.borrow_mut().take() {
+    fn dismiss_active_auth_dialog(self: &Rc<Self>) {
+        let dlg = self.active_auth_dialog.borrow_mut().take();
+        if let Some(dlg) = dlg {
+            self.active_auth_session.set(None);
             dlg.force_close_without_cancel();
+            let next = self.state.borrow_mut().pending_auth_prompts.pop_front();
+            if let Some(req) = next {
+                self.present_auth_prompt(req);
+            }
         }
     }
 
-    fn maybe_mark_active_profile_web_sso(&self) {
+    fn present_auth_prompt(self: &Rc<Self>, req: AuthPromptRequest) {
+        if !self.visible() {
+            self.present();
+        }
+        let session_id = req.session_id;
+        let active_pid = {
+            let st = self.state.borrow();
+            st.sessions
+                .get(&session_id)
+                .and_then(|s| s.profile_id.as_deref())
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .or_else(|| {
+                    st.sessions
+                        .values()
+                        .filter_map(|s| s.profile_id.as_deref())
+                        .find_map(|s| Uuid::parse_str(s).ok())
+                })
+                .or(st.selected_profile_id)
+        };
+        let tx = self.helper_tx.clone();
+        let tx_cancel = self.helper_tx.clone();
+        let c_save = Rc::clone(self);
+        let dlg = present_auth_dialog(
+            &self.view().window,
+            req,
+            Rc::new(move |request_id, username, secret, kind, remember| {
+                if remember {
+                    if let Some(pid) = active_pid {
+                        c_save.save_prompt_credentials(pid, kind, &username, &secret);
+                    }
+                }
+                let _ = tx.try_send(HelperCommand::SubmitAuth {
+                    session_id,
+                    request_id,
+                    username,
+                    secret,
+                });
+            }),
+            Rc::new(move || {
+                let _ = tx_cancel.try_send(HelperCommand::DisconnectSession(session_id));
+            }),
+        );
+        *self.active_auth_dialog.borrow_mut() = Some(dlg);
+        self.active_auth_session.set(Some(session_id));
+    }
+
+    fn maybe_mark_profile_web_sso(&self, target_id: Option<Uuid>) {
         let updated = {
             let mut st = self.state.borrow_mut();
-            let target_id = st
-                .status
-                .profile_id
-                .as_deref()
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .or(st.selected_profile_id);
-            let Some(pid) = target_id else {
+            let Some(pid) = target_id.or(st.selected_profile_id) else {
                 return;
             };
             let Some(idx) = st.profiles.iter().position(|p| p.id == pid) else {
@@ -436,155 +509,219 @@ impl MainController {
         }
     }
 
-    fn handle_helper_event(self: &Rc<Self>, evt: HelperEvent) {
-        match evt {
-            HelperEvent::StatusChanged(snapshot) => {
-                let had_prompt = self.active_auth_dialog.borrow().is_some()
-                    || self.active_web_auth_dialog.borrow().is_some();
-                if snapshot.state != ConnectionState::WaitingForBrowserAuth {
-                    if let Some(dlg) = self.active_web_auth_dialog.borrow_mut().take() {
-                        dlg.force_close();
-                    }
+    fn handle_web_auth(self: &Rc<Self>, session_id: u64, url: String) {
+        self.dismiss_active_auth_dialog();
+        let profile_id = self
+            .state
+            .borrow()
+            .sessions
+            .get(&session_id)
+            .and_then(|s| s.profile_id.as_deref())
+            .and_then(|s| Uuid::parse_str(s).ok());
+        self.maybe_mark_profile_web_sso(profile_id);
+        if !self.visible() {
+            self.present();
+        }
+        self.open_browser_url(&url);
+        if let Some(prev_dlg) = self.active_web_auth_dialog.borrow_mut().take() {
+            prev_dlg.force_close();
+        }
+        let c_open = Rc::clone(self);
+        let c_copied = Rc::clone(self);
+        let c_cancel = Rc::clone(self);
+        let dlg = present_web_auth_dialog(
+            &self.view().window,
+            &url,
+            Rc::new(move |u| c_open.open_browser_url(&u)),
+            Rc::new(move || c_copied.show_toast("Sign-in URL copied")),
+            Rc::new(move || {
+                let _ = c_cancel
+                    .helper_tx
+                    .try_send(HelperCommand::DisconnectSession(session_id));
+            }),
+        );
+        *self.active_web_auth_dialog.borrow_mut() = Some(dlg);
+        self.active_web_auth_session.set(Some(session_id));
+
+        if self.state.borrow().settings.notifications && !self.view().window.is_active() {
+            self.send_notification(
+                "Cat VPN Sign-in Required",
+                "Complete SSO sign-in in your web browser.",
+            );
+        }
+    }
+
+    fn apply_sessions(self: &Rc<Self>, snapshots: Vec<StatusSnapshot>, notify: bool) {
+        let new_map: BTreeMap<u64, StatusSnapshot> = snapshots
+            .into_iter()
+            .map(|snapshot| (snapshot.session_id, snapshot))
+            .collect();
+        let had_prompt = self.active_auth_dialog.borrow().is_some()
+            || self.active_web_auth_dialog.borrow().is_some();
+        let (old_map, selected_id, old_state, notifications_enabled) = {
+            let st = self.state.borrow();
+            (
+                st.sessions.clone(),
+                st.selected_profile_id,
+                st.status.state,
+                st.settings.notifications,
+            )
+        };
+        self.state.borrow_mut().pending_auth_prompts.retain(|req| {
+            new_map.get(&req.session_id).is_some_and(|s| {
+                matches!(
+                    s.state,
+                    ConnectionState::Connecting | ConnectionState::Reconnecting
+                )
+            })
+        });
+
+        if let Some(sid) = self.active_web_auth_session.get() {
+            let still_waiting = new_map
+                .get(&sid)
+                .is_some_and(|s| s.state == ConnectionState::WaitingForBrowserAuth);
+            if !still_waiting {
+                if let Some(dlg) = self.active_web_auth_dialog.borrow_mut().take() {
+                    dlg.force_close();
                 }
-                if matches!(
-                    snapshot.state,
+                self.active_web_auth_session.set(None);
+            }
+        }
+        if let Some(sid) = self.active_auth_session.get() {
+            let finished = new_map.get(&sid).is_none_or(|s| {
+                matches!(
+                    s.state,
                     ConnectionState::Connected
                         | ConnectionState::WaitingForBrowserAuth
                         | ConnectionState::Disconnected
                         | ConnectionState::Error
-                ) {
-                    self.dismiss_active_auth_dialog();
-                }
-                // A sign-in can finish in the browser while the GUI is hidden.
-                if had_prompt
-                    && !self.visible()
-                    && self.active_auth_dialog.borrow().is_none()
-                    && self.active_web_auth_dialog.borrow().is_none()
-                {
-                    self.schedule_release();
-                }
-                let (should_notify, state_changed, tray_changed) = {
-                    let mut st = self.state.borrow_mut();
-                    let prev = st.last_notified_state;
-                    let next = snapshot.state;
-                    let state_changed = st.status.state != next;
-                    let tray_changed =
-                        state_changed || st.status.profile_name != snapshot.profile_name;
-                    let notify = st.settings.notifications && prev != next;
-                    if notify {
-                        st.last_notified_state = next;
-                    }
-                    st.status = snapshot.clone();
-                    (notify, state_changed, tray_changed)
-                };
-                // Status and byte-count events must not destroy profile rows or open menus.
-                let changed = self
-                    .history
-                    .borrow_mut()
-                    .update(&snapshot, std::time::Instant::now());
-                self.refresh_status();
-                if changed && self.page_is_visible("main") {
-                    self.view().main_page.refresh_traffic();
-                }
-                if state_changed {
-                    self.sync_uptime_timer();
-                }
-                if tray_changed {
-                    self.sync_tray();
-                }
+                )
+            });
+            if finished {
+                self.dismiss_active_auth_dialog();
+            }
+        }
 
-                if should_notify {
-                    match snapshot.state {
-                        ConnectionState::Connected => {
-                            let name = snapshot.profile_name.as_deref().unwrap_or("VPN");
-                            let body = match snapshot.vpn_ip.as_deref() {
-                                Some(ip) => format!("Connected to {name} ({ip})"),
-                                None => format!("Connected to {name}"),
-                            };
-                            self.send_notification("Cat VPN Connected", &body);
-                        }
-                        ConnectionState::Error => {
-                            let err = snapshot
-                                .error_message
-                                .as_deref()
-                                .unwrap_or("Connection failed");
-                            self.send_notification("Cat VPN Error", err);
-                        }
-                        ConnectionState::Disconnected => {
-                            self.send_notification("Cat VPN", "VPN disconnected");
-                        }
-                        _ => {}
+        let tray_changed = old_map.len() != new_map.len()
+            || old_map.iter().any(|(id, old)| {
+                new_map
+                    .get(id)
+                    .map(|new| (new.state, new.profile_name.as_deref()))
+                    != Some((old.state, old.profile_name.as_deref()))
+            });
+        let profiles_changed = tray_changed
+            || old_map.iter().any(|(id, old)| {
+                new_map
+                    .get(id)
+                    .is_none_or(|new| new.profile_id != old.profile_id)
+            });
+
+        let status = selected_status(&new_map, selected_id);
+        let state_changed = status.state != old_state || profiles_changed;
+
+        let mut notifications = Vec::new();
+        if notify && notifications_enabled {
+            for (id, snap) in &new_map {
+                let prev = old_map.get(id).map(|s| s.state);
+                if prev == Some(snap.state) {
+                    continue;
+                }
+                match snap.state {
+                    ConnectionState::Connected => {
+                        let name = snap.profile_name.as_deref().unwrap_or("VPN");
+                        let body = match snap.vpn_ip.as_deref() {
+                            Some(ip) => format!("Connected to {name} ({ip})"),
+                            None => format!("Connected to {name}"),
+                        };
+                        notifications.push(("Cat VPN Connected", body));
                     }
+                    ConnectionState::Error => {
+                        let err = snap
+                            .error_message
+                            .as_deref()
+                            .unwrap_or("Connection failed")
+                            .to_string();
+                        notifications.push(("Cat VPN Error", err));
+                    }
+                    _ => {}
                 }
             }
-            HelperEvent::WebAuthRequired(url) => {
-                self.dismiss_active_auth_dialog();
-                self.maybe_mark_active_profile_web_sso();
-                if !self.visible() {
-                    self.present();
-                }
-                self.open_browser_url(&url);
-                if let Some(prev_dlg) = self.active_web_auth_dialog.borrow_mut().take() {
-                    prev_dlg.force_close();
-                }
-                let c_open = Rc::clone(self);
-                let c_copied = Rc::clone(self);
-                let c_cancel = Rc::clone(self);
-                let dlg = present_web_auth_dialog(
-                    &self.view().window,
-                    &url,
-                    Rc::new(move |u| c_open.open_browser_url(&u)),
-                    Rc::new(move || c_copied.show_toast("Sign-in URL copied")),
-                    Rc::new(move || {
-                        let _ = c_cancel.helper_tx.try_send(HelperCommand::Disconnect);
-                    }),
-                );
-                *self.active_web_auth_dialog.borrow_mut() = Some(dlg);
+            let any_active_new = new_map.values().any(|s| s.state.is_active());
+            let removed_active = old_map
+                .iter()
+                .any(|(id, s)| s.state.is_active() && !new_map.contains_key(id));
+            if removed_active && !any_active_new {
+                notifications.push(("Cat VPN", "VPN disconnected".to_string()));
+            }
+        }
 
-                if self.state.borrow().settings.notifications && !self.view().window.is_active() {
-                    self.send_notification(
-                        "Cat VPN Sign-in Required",
-                        "Complete SSO sign-in in your web browser.",
-                    );
-                }
+        {
+            let mut st = self.state.borrow_mut();
+            st.sessions = new_map;
+            st.status = status.clone();
+        }
+
+        // Status and byte-count events must not destroy profile rows or open menus.
+        let changed = self
+            .history
+            .borrow_mut()
+            .update(&status, std::time::Instant::now());
+        if profiles_changed {
+            self.refresh_ui();
+        } else {
+            self.refresh_status();
+        }
+        if changed && self.page_is_visible("main") {
+            self.view().main_page.refresh_traffic();
+        }
+        if state_changed {
+            self.sync_uptime_timer();
+        }
+        if tray_changed {
+            self.sync_tray();
+        }
+
+        for (title, body) in notifications {
+            self.send_notification(title, &body);
+        }
+
+        // A sign-in can finish in the browser while the GUI is hidden.
+        if had_prompt
+            && !self.visible()
+            && self.active_auth_dialog.borrow().is_none()
+            && self.active_web_auth_dialog.borrow().is_none()
+        {
+            self.schedule_release();
+        }
+    }
+
+    fn handle_helper_event(self: &Rc<Self>, evt: HelperEvent) {
+        match evt {
+            HelperEvent::SessionsChanged(sessions) => {
+                self.apply_sessions(sessions, true);
+            }
+            HelperEvent::InitialSessions(sessions) => {
+                self.apply_sessions(sessions, false);
+            }
+            HelperEvent::StatusChanged(snapshot) => {
+                let snapshots = if snapshot.session_id == 0
+                    && snapshot.state == ConnectionState::Disconnected
+                {
+                    Vec::new()
+                } else {
+                    vec![snapshot]
+                };
+                self.apply_sessions(snapshots, true);
+            }
+            HelperEvent::SessionWebAuthRequired { session_id, url } => {
+                self.handle_web_auth(session_id, url);
             }
             HelperEvent::AuthPromptRequired(req) => {
-                if !self.visible() {
-                    self.present();
+                if self.active_auth_dialog.borrow().is_some() {
+                    self.state.borrow_mut().pending_auth_prompts.push_back(req);
+                } else {
+                    self.present_auth_prompt(req);
                 }
-                let tx = self.helper_tx.clone();
-                let tx_cancel = self.helper_tx.clone();
-                let c_save = Rc::clone(self);
-                let active_pid = self
-                    .state
-                    .borrow()
-                    .status
-                    .profile_id
-                    .as_deref()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                    .or_else(|| self.state.borrow().selected_profile_id);
-
-                self.dismiss_active_auth_dialog();
-                let dlg = present_auth_dialog(
-                    &self.view().window,
-                    req,
-                    Rc::new(move |request_id, username, secret, kind, remember| {
-                        if remember {
-                            if let Some(pid) = active_pid {
-                                c_save.save_prompt_credentials(pid, kind, &username, &secret);
-                            }
-                        }
-                        let _ = tx.try_send(HelperCommand::SubmitAuth {
-                            request_id,
-                            username,
-                            secret,
-                        });
-                    }),
-                    Rc::new(move || {
-                        let _ = tx_cancel.try_send(HelperCommand::Disconnect);
-                    }),
-                );
-                *self.active_auth_dialog.borrow_mut() = Some(dlg);
             }
             HelperEvent::LogReceived(entry) => {
                 self.record_log(entry);
@@ -614,24 +751,31 @@ impl MainController {
                 self.record_log(entry);
             }
             HelperEvent::HelperLost => {
-                let was_active = {
-                    let mut st = self.state.borrow_mut();
-                    if st.status.state.is_active() {
-                        st.status.state = ConnectionState::Error;
-                        st.status.connected_since_epoch = None;
-                        st.status.auth_url = None;
-                        st.status.error_message =
-                            Some("VPN helper service disconnected unexpectedly.".into());
-                        true
-                    } else {
-                        false
-                    }
-                };
+                let was_active = self
+                    .state
+                    .borrow()
+                    .sessions
+                    .values()
+                    .any(|s| s.state.is_active());
                 if was_active {
-                    self.dismiss_active_auth_dialog();
-                    self.refresh_status();
-                    self.sync_uptime_timer();
-                    self.sync_tray();
+                    let error = "VPN helper service disconnected unexpectedly.".to_string();
+                    let updated: Vec<StatusSnapshot> = self
+                        .state
+                        .borrow()
+                        .sessions
+                        .values()
+                        .map(|s| {
+                            let mut s = s.clone();
+                            if s.state.is_active() {
+                                s.state = ConnectionState::Error;
+                                s.connected_since_epoch = None;
+                                s.auth_url = None;
+                                s.error_message = Some(error.clone());
+                            }
+                            s
+                        })
+                        .collect();
+                    self.apply_sessions(updated, false);
                     self.show_toast("VPN helper disconnected");
                 }
             }
@@ -686,7 +830,7 @@ impl MainController {
                 }
             }
             TrayCommand::ConnectOrDisconnect => self.toggle_connection(),
-            TrayCommand::SelectAndConnect(id) => self.connect_profile(id),
+            TrayCommand::SelectAndConnect(id) => self.toggle_profile(id),
             TrayCommand::Quit => self.quit_app(),
         }
     }
@@ -702,7 +846,7 @@ impl MainController {
                 self.open_profile_form(None);
             }
             GlobalMenuCommand::ConnectOrDisconnect => self.toggle_connection(),
-            GlobalMenuCommand::SelectAndConnect(id) => self.connect_profile(id),
+            GlobalMenuCommand::SelectAndConnect(id) => self.toggle_profile(id),
             GlobalMenuCommand::OpenLogs => {
                 self.present();
                 self.open_logs();
@@ -733,7 +877,7 @@ impl MainController {
         }
         {
             let st = self.state.borrow();
-            if st.status.state.is_active() {
+            if st.sessions.values().any(|s| s.state.is_active()) {
                 let _ = self.helper_tx.try_send(HelperCommand::Disconnect);
             }
         }
@@ -774,7 +918,15 @@ impl MainController {
     }
 
     fn reopen_auth_url(&self) {
-        let url = self.state.borrow().status.auth_url.clone();
+        let url = {
+            let st = self.state.borrow();
+            st.status.auth_url.clone().or_else(|| {
+                st.sessions
+                    .values()
+                    .filter(|s| s.state == ConnectionState::WaitingForBrowserAuth)
+                    .find_map(|s| s.auth_url.clone())
+            })
+        };
         if let Some(u) = url {
             self.open_browser_url(&u);
         }
@@ -786,19 +938,57 @@ impl MainController {
             st.selected_profile_id = Some(id);
             st.settings.last_profile_id = Some(id);
             let _ = st.store.save_settings(&st.settings);
+            st.status = selected_status(&st.sessions, Some(id));
         }
         self.refresh_ui();
         self.sync_tray();
     }
 
+    fn active_session_for_profile(&self, id: Uuid) -> Option<u64> {
+        let id_str = id.to_string();
+        let st = self.state.borrow();
+        st.sessions
+            .values()
+            .filter(|s| s.state.is_active() && s.profile_id.as_deref() == Some(id_str.as_str()))
+            .max_by_key(|s| s.session_id)
+            .map(|s| s.session_id)
+    }
+
     fn toggle_connection(&self) {
-        let (is_active, selected_id) = {
+        let (any_active, selected_id) = {
             let st = self.state.borrow();
-            (st.status.state.is_active(), st.selected_profile_id)
+            (
+                st.sessions.values().any(|s| s.state.is_active()),
+                st.selected_profile_id,
+            )
         };
-        if is_active {
+        if any_active {
             let _ = self.helper_tx.try_send(HelperCommand::Disconnect);
         } else if let Some(id) = selected_id {
+            self.connect_profile(id);
+        }
+    }
+
+    fn toggle_selected_connection(&self) {
+        let selected_id = self.state.borrow().selected_profile_id;
+        let Some(id) = selected_id else {
+            return;
+        };
+        if let Some(session_id) = self.active_session_for_profile(id) {
+            let _ = self
+                .helper_tx
+                .try_send(HelperCommand::DisconnectSession(session_id));
+        } else {
+            self.connect_profile(id);
+        }
+    }
+
+    fn toggle_profile(&self, id: Uuid) {
+        if let Some(session_id) = self.active_session_for_profile(id) {
+            let _ = self
+                .helper_tx
+                .try_send(HelperCommand::DisconnectSession(session_id));
+        } else {
             self.connect_profile(id);
         }
     }
@@ -1261,4 +1451,29 @@ impl MainController {
             .build();
         about.present(Some(&self.view().window));
     }
+}
+
+fn selected_status(
+    sessions: &BTreeMap<u64, StatusSnapshot>,
+    selected: Option<Uuid>,
+) -> StatusSnapshot {
+    if let Some(pid) = selected {
+        let pid_str = pid.to_string();
+        if let Some(snapshot) = sessions
+            .values()
+            .filter(|s| s.profile_id.as_deref() == Some(pid_str.as_str()))
+            .max_by_key(|s| (u8::from(s.state.is_active()), s.session_id))
+        {
+            return snapshot.clone();
+        }
+        return StatusSnapshot {
+            profile_id: Some(pid_str),
+            ..Default::default()
+        };
+    }
+    sessions
+        .values()
+        .max_by_key(|s| (u8::from(s.state.is_active()), s.session_id))
+        .cloned()
+        .unwrap_or_default()
 }

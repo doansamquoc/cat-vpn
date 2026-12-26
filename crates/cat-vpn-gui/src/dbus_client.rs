@@ -9,12 +9,14 @@ use zbus::Connection;
 #[derive(Debug, Clone)]
 pub enum HelperEvent {
     StatusChanged(StatusSnapshot),
-    WebAuthRequired(String),
+    SessionsChanged(Vec<StatusSnapshot>),
+    SessionWebAuthRequired { session_id: u64, url: String },
     AuthPromptRequired(AuthPromptRequest),
     LogReceived(LogEntry),
     HelperError(String),
     HelperLost,
     InitialLogs(Vec<LogEntry>),
+    InitialSessions(Vec<StatusSnapshot>),
     EnginesLoaded(Vec<EngineStatusInfo>),
     EngineProgress(EngineProgressEvent),
 }
@@ -32,9 +34,21 @@ mod proxy_iface {
 
         fn disconnect(&self) -> zbus::Result<()>;
 
+        fn disconnect_session(&self, session_id: u64) -> zbus::Result<()>;
+
         fn submit_auth(&self, request_id: &str, username: &str, secret: &str) -> zbus::Result<()>;
 
+        fn submit_auth_session(
+            &self,
+            session_id: u64,
+            request_id: &str,
+            username: &str,
+            secret: &str,
+        ) -> zbus::Result<()>;
+
         fn get_status(&self) -> zbus::Result<String>;
+
+        fn get_sessions(&self) -> zbus::Result<String>;
 
         fn get_logs(&self) -> zbus::Result<String>;
 
@@ -50,7 +64,13 @@ mod proxy_iface {
         fn status_changed(&self, status_json: String) -> zbus::Result<()>;
 
         #[zbus(signal)]
+        fn sessions_changed(&self, sessions_json: String) -> zbus::Result<()>;
+
+        #[zbus(signal)]
         fn web_auth_required(&self, url: String) -> zbus::Result<()>;
+
+        #[zbus(signal)]
+        fn session_web_auth_required(&self, session_id: u64, url: String) -> zbus::Result<()>;
 
         #[zbus(signal)]
         fn auth_prompt_required(&self, prompt_json: String) -> zbus::Result<()>;
@@ -68,7 +88,9 @@ use proxy_iface::HelperProxy;
 pub enum HelperCommand {
     Connect(Box<ConnectRequest>),
     Disconnect,
+    DisconnectSession(u64),
     SubmitAuth {
+        session_id: u64,
         request_id: String,
         username: String,
         secret: String,
@@ -123,8 +145,8 @@ pub async fn run_dbus_bridge(
         }
     };
 
-    let mut status_stream = proxy.receive_status_changed().await.ok();
-    let mut web_auth_stream = proxy.receive_web_auth_required().await.ok();
+    let mut sessions_stream = proxy.receive_sessions_changed().await.ok();
+    let mut web_auth_stream = proxy.receive_session_web_auth_required().await.ok();
     let mut auth_prompt_stream = proxy.receive_auth_prompt_required().await.ok();
     let mut log_stream = proxy.receive_log_received().await.ok();
     let mut engine_stream = proxy.receive_engine_progress().await.ok();
@@ -182,11 +204,23 @@ pub async fn run_dbus_bridge(
                             }
                         });
                     }
-                    Ok(HelperCommand::SubmitAuth { request_id, username, secret }) => {
+                    Ok(HelperCommand::DisconnectSession(session_id)) => {
                         let proxy_c = proxy.clone();
                         let tx_c = evt_tx.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = proxy_c.submit_auth(&request_id, &username, &secret).await {
+                            if let Err(e) = proxy_c.disconnect_session(session_id).await {
+                                warn!("Helper DisconnectSession failed: {e}");
+                                let _ = tx_c
+                                    .send(HelperEvent::HelperError(format!("Disconnect failed: {e}")))
+                                    .await;
+                            }
+                        });
+                    }
+                    Ok(HelperCommand::SubmitAuth { session_id, request_id, username, secret }) => {
+                        let proxy_c = proxy.clone();
+                        let tx_c = evt_tx.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = proxy_c.submit_auth_session(session_id, &request_id, &username, &secret).await {
                                 warn!("Helper SubmitAuth failed: {e}");
                                 let _ = tx_c
                                     .send(HelperEvent::HelperError(format!("Auth submission failed: {e}")))
@@ -272,16 +306,21 @@ pub async fn run_dbus_bridge(
                     }
                 }
             }
-            Some(sig) = next_signal(&mut status_stream) => {
+            Some(sig) = next_signal(&mut sessions_stream) => {
                 if let Ok(args) = sig.args() {
-                    if let Ok(snapshot) = serde_json::from_str::<StatusSnapshot>(&args.status_json) {
-                        let _ = evt_tx.send(HelperEvent::StatusChanged(snapshot)).await;
+                    if let Ok(sessions) = serde_json::from_str::<Vec<StatusSnapshot>>(&args.sessions_json) {
+                        let _ = evt_tx.send(HelperEvent::SessionsChanged(sessions)).await;
                     }
                 }
             }
             Some(sig) = next_signal(&mut web_auth_stream) => {
                 if let Ok(args) = sig.args() {
-                    let _ = evt_tx.send(HelperEvent::WebAuthRequired(args.url)).await;
+                    let _ = evt_tx
+                        .send(HelperEvent::SessionWebAuthRequired {
+                            session_id: args.session_id,
+                            url: args.url,
+                        })
+                        .await;
                 }
             }
             Some(sig) = next_signal(&mut auth_prompt_stream) => {
@@ -310,7 +349,11 @@ pub async fn run_dbus_bridge(
 }
 
 async fn sync_initial_state(proxy: &HelperProxy<'_>, evt_tx: &async_channel::Sender<HelperEvent>) {
-    if let Ok(json) = proxy.get_status().await {
+    if let Ok(json) = proxy.get_sessions().await {
+        if let Ok(sessions) = serde_json::from_str::<Vec<StatusSnapshot>>(&json) {
+            let _ = evt_tx.send(HelperEvent::InitialSessions(sessions)).await;
+        }
+    } else if let Ok(json) = proxy.get_status().await {
         if let Ok(st) = serde_json::from_str::<StatusSnapshot>(&json) {
             let _ = evt_tx.send(HelperEvent::StatusChanged(st)).await;
         }

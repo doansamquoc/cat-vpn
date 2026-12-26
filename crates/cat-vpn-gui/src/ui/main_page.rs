@@ -7,6 +7,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use uuid::Uuid;
 
@@ -22,6 +23,7 @@ pub struct MainPageCallbacks {
     pub on_open_auth_url: Rc<dyn Fn()>,
     pub on_select_profile: Rc<dyn Fn(Uuid)>,
     pub on_connect_profile: Rc<dyn Fn(Uuid)>,
+    pub on_disconnect_session: Rc<dyn Fn(u64)>,
     pub on_edit_profile: Rc<dyn Fn(Uuid)>,
     pub on_duplicate_profile: Rc<dyn Fn(Uuid)>,
     pub on_delete_profile: Rc<dyn Fn(Uuid)>,
@@ -302,7 +304,12 @@ impl MainPage {
         window.add_action(&about_act);
     }
 
-    pub fn update_profiles(&self, profiles: &[VpnProfile], selected_id: Option<Uuid>) {
+    pub fn update_profiles(
+        &self,
+        profiles: &[VpnProfile],
+        selected_id: Option<Uuid>,
+        sessions: &BTreeMap<u64, StatusSnapshot>,
+    ) {
         {
             let mut old = self.profiles_rows.borrow_mut();
             for row in old.drain(..) {
@@ -318,10 +325,22 @@ impl MainPage {
         for profile in profiles {
             let pid = profile.id;
             let is_selected = selected_id == Some(pid);
+            let pid_str = pid.to_string();
+            let session = sessions
+                .values()
+                .filter(|s| s.profile_id.as_deref() == Some(pid_str.as_str()))
+                .max_by_key(|s| (u8::from(s.state.is_active()), s.session_id));
+            let active = session.is_some_and(|s| s.state.is_active());
+            let subtitle = match session {
+                Some(s) if s.state != ConnectionState::Disconnected => {
+                    format!("{} • {}", profile.subtitle(), s.state.display_title())
+                }
+                _ => profile.subtitle(),
+            };
 
             let row = adw::ActionRow::builder()
                 .title(&profile.name)
-                .subtitle(profile.subtitle())
+                .subtitle(&subtitle)
                 .activatable(true)
                 .title_lines(1)
                 .subtitle_lines(1)
@@ -333,11 +352,16 @@ impl MainPage {
                 } else {
                     "network-vpn-symbolic"
                 })
-                .opacity(if is_selected { 1.0 } else { 0.45 })
+                .opacity(if is_selected || active { 1.0 } else { 0.45 })
                 .build();
             row.add_prefix(&check_icon);
 
-            let menu_btn = self.build_profile_row_menu(pid);
+            let menu_btn = self.build_profile_row_menu(
+                pid,
+                session
+                    .filter(|s| s.state.is_active())
+                    .map(|s| s.session_id),
+            );
             row.add_suffix(&menu_btn);
 
             let on_select = Rc::clone(&self.callbacks.on_select_profile);
@@ -348,18 +372,31 @@ impl MainPage {
         }
     }
 
-    fn build_profile_row_menu(&self, pid: Uuid) -> gtk4::MenuButton {
+    fn build_profile_row_menu(&self, pid: Uuid, session_id: Option<u64>) -> gtk4::MenuButton {
         let (popover, vbox) = menu::menu_popover();
 
-        let connect_btn = menu::menu_item_button("Connect", false);
+        let action_btn = if session_id.is_some() {
+            menu::menu_item_button("Disconnect", true)
+        } else {
+            menu::menu_item_button("Connect", false)
+        };
         let edit_btn = menu::menu_item_button("Edit", false);
         let dup_btn = menu::menu_item_button("Duplicate", false);
         let del_btn = menu::menu_item_button("Delete", true);
 
-        {
+        if let Some(sid) = session_id {
+            let pop = popover.downgrade();
+            let cb = Rc::clone(&self.callbacks.on_disconnect_session);
+            action_btn.connect_clicked(move |_| {
+                if let Some(pop) = pop.upgrade() {
+                    pop.popdown();
+                }
+                cb(sid);
+            });
+        } else {
             let pop = popover.downgrade();
             let cb = Rc::clone(&self.callbacks.on_connect_profile);
-            connect_btn.connect_clicked(move |_| {
+            action_btn.connect_clicked(move |_| {
                 if let Some(pop) = pop.upgrade() {
                     pop.popdown();
                 }
@@ -397,7 +434,7 @@ impl MainPage {
             });
         }
 
-        vbox.append(&connect_btn);
+        vbox.append(&action_btn);
         vbox.append(&edit_btn);
         vbox.append(&dup_btn);
         vbox.append(&del_btn);
