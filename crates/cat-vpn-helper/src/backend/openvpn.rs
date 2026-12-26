@@ -520,6 +520,16 @@ where
                                         let _ = writer.write_all(b"hold release\n").await;
                                     }
                                     MgmtEvent::State { mapped, local_ip, description, raw_state } => {
+                                        if raw_state == "EXITING"
+                                            && description.contains("server-pushed-halt")
+                                        {
+                                            if fatal_reason.is_none() {
+                                                fatal_reason = Some(SessionEndReason::AuthFailed(
+                                                    "Disconnected by VPN server (server-pushed-halt)".into(),
+                                                ));
+                                            }
+                                            break;
+                                        }
                                         if matches!(
                                             raw_state.as_str(),
                                             "GET_CONFIG" | "ASSIGN_IP" | "ADD_ROUTES" | "CONNECTED"
@@ -784,11 +794,19 @@ where
                                         }
                                     }
                                     MgmtEvent::Log { timestamp_secs, level, message } => {
+                                        let halt_message = server_halt_message(&message);
                                         emit(BackendEvent::Log(LogEntry {
                                             timestamp_secs,
                                             level,
                                             message,
                                         }));
+                                        if let Some(halt_message) = halt_message {
+                                            fatal_reason = Some(SessionEndReason::AuthFailed(
+                                                halt_message,
+                                            ));
+                                            let _ = writer.write_all(b"signal SIGTERM\n").await;
+                                            break;
+                                        }
                                     }
                                     MgmtEvent::FatalError(msg) => {
                                         emit(BackendEvent::Log(LogEntry {
@@ -877,6 +895,23 @@ where
             (None, None) => "OpenVPN process terminated unexpectedly".to_string(),
         };
         return SessionEndReason::UnexpectedExit(msg);
+    }
+}
+
+fn server_halt_message(text: &str) -> Option<String> {
+    let marker = "Halt command was pushed by server (";
+    let start = text.find(marker)? + marker.len();
+    let reason = text[start..]
+        .split(')')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('\'')
+        .trim();
+    if reason.is_empty() {
+        Some("Disconnected by VPN server".into())
+    } else {
+        Some(format!("Disconnected by VPN server: {reason}"))
     }
 }
 
@@ -1058,4 +1093,19 @@ fn now_epoch_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_server_pushed_halt_as_non_retryable() {
+        let message = server_halt_message(
+            "2026-12-26 10:21:20 Halt command was pushed by server ('disconnected due to new connection by same user')",
+        )
+        .unwrap();
+        assert!(message.contains("new connection by same user"));
+        assert!(server_halt_message("Initialization Sequence Completed").is_none());
+    }
 }

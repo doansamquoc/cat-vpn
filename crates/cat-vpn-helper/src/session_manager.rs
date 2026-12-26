@@ -143,6 +143,15 @@ impl SessionManager {
             .map(|entry| entry.status.session_id)
             .collect();
         for sid in duplicate_ids {
+            self.record_session_log(
+                sid,
+                LogEntry {
+                    timestamp_secs: now_epoch(),
+                    level: "WARN".into(),
+                    message: "Replacing existing session for the same profile".into(),
+                },
+            )
+            .await;
             self.stop_session_locked(sid, false).await;
         }
         if request_is_full_tunnel(&request) {
@@ -607,6 +616,18 @@ impl SessionManager {
     }
 
     async fn handle_session_ended(self: &Arc<Self>, session_id: u64, reason: SessionEndReason) {
+        let reason = match reason {
+            SessionEndReason::UnexpectedExit(msg) => {
+                SessionEndReason::UnexpectedExit(redact_sensitive_log_text(&msg))
+            }
+            SessionEndReason::FatalError(msg) => {
+                SessionEndReason::FatalError(redact_sensitive_log_text(&msg))
+            }
+            SessionEndReason::AuthFailed(msg) => {
+                SessionEndReason::AuthFailed(redact_sensitive_log_text(&msg))
+            }
+            SessionEndReason::UserStopped => SessionEndReason::UserStopped,
+        };
         match reason {
             SessionEndReason::UserStopped => {
                 let removed = {
@@ -755,7 +776,10 @@ impl SessionManager {
                 .and_then(|e| e.status.profile_name.clone())
                 .unwrap_or_else(|| format!("session {session_id}"))
         };
-        entry.message = format!("[{label}] {}", entry.message);
+        entry.message = format!(
+            "[{label} #{session_id}] {}",
+            redact_sensitive_log_text(&entry.message)
+        );
         self.record_log(entry).await;
     }
 
@@ -844,6 +868,62 @@ fn request_is_full_tunnel(request: &ConnectRequest) -> bool {
             .allowed_ips
             .iter()
             .any(|cidr| matches!(cidr.trim(), "0.0.0.0/0" | "::/0")),
+    }
+}
+
+fn redact_sensitive_log_text(message: &str) -> String {
+    let mut text = message.to_string();
+    redact_management_credentials(&mut text);
+    for marker in ["WEB_AUTH::", "OPEN_URL:"] {
+        redact_value_after(&mut text, marker, &[' ', '\'', '"', ')', ',']);
+    }
+    redact_value_after(&mut text, "RelayState=", &['&', ' ', '\'', '"', ')', ',']);
+    redact_value_after(&mut text, "auth-token-user ", &[' ', '\'', '"', ',']);
+    redact_value_after(&mut text, "auth-token ", &[' ', '\'', '"', ',']);
+    text
+}
+
+fn redact_value_after(text: &mut String, marker: &str, stop_chars: &[char]) {
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(marker) {
+        let value_start = search_from + rel + marker.len();
+        let rest = &text[value_start..];
+        let value_len = rest
+            .char_indices()
+            .find(|(_, ch)| stop_chars.contains(ch))
+            .map(|(idx, _)| idx)
+            .unwrap_or(rest.len());
+        if value_len == 0 {
+            search_from = value_start;
+            continue;
+        }
+        text.replace_range(value_start..value_start + value_len, "<redacted>");
+        search_from = value_start + "<redacted>".len();
+    }
+}
+
+fn redact_management_credentials(text: &mut String) {
+    let prefix = "MANAGEMENT: CMD '";
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(prefix) {
+        let cmd_start = search_from + rel + prefix.len();
+        let Some(cmd_len) = text[cmd_start..].find('\'') else {
+            break;
+        };
+        let cmd_end = cmd_start + cmd_len;
+        let replacement = if text[cmd_start..cmd_end].starts_with("username ") {
+            Some("username [redacted]")
+        } else if text[cmd_start..cmd_end].starts_with("password ") {
+            Some("password [redacted]")
+        } else {
+            None
+        };
+        if let Some(replacement) = replacement {
+            text.replace_range(cmd_start..cmd_end, replacement);
+            search_from = cmd_start + replacement.len();
+        } else {
+            search_from = cmd_end + 1;
+        }
     }
 }
 
@@ -1106,6 +1186,28 @@ mod tests {
         mgr.disconnect().await.unwrap();
         assert_eq!(mgr.get_status().await.state, ConnectionState::Disconnected);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn redacts_credentials_and_auth_tokens_from_log_output() {
+        let lines = [
+            r#"MANAGEMENT: CMD 'username "Auth" "vpn_lifetex"'"#,
+            r#"MANAGEMENT: CMD 'password [...]'"#,
+            "Info command was pushed by server ('WEB_AUTH::https://vpn.example/saml?RelayState=vpnauth~~SECRET')",
+            "PUSH_REPLY,topology subnet,auth-tokenSESS_ID,auth-token-user dXNlcg==,ifconfig 10.0.0.2",
+        ];
+        let redacted: Vec<String> = lines
+            .iter()
+            .map(|line| redact_sensitive_log_text(line))
+            .collect();
+        assert!(!redacted[0].contains("vpn_lifetex"));
+        assert!(redacted[0].contains("[redacted]"));
+        assert!(redacted[1].contains("[redacted]"));
+        assert!(!redacted[2].contains("SECRET"));
+        assert!(redacted[2].contains("WEB_AUTH::<redacted>"));
+        assert!(!redacted[3].contains("dXNlcg=="));
+        assert!(redacted[3].contains("auth-token-user <redacted>"));
+        assert!(redacted[3].contains("auth-tokenSESS_ID"));
     }
 
     #[tokio::test]
