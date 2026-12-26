@@ -102,6 +102,11 @@ row .subtitle {
     padding: 10px;
 }
 
+.log-view.connection-logs {
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
 .custom-directives-view {
     font-family: monospace;
     font-size: 0.85em;

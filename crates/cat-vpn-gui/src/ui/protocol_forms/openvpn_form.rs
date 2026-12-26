@@ -207,6 +207,8 @@ impl OpenVpnForm {
         let custom_scroll = gtk4::ScrolledWindow::builder()
             .min_content_height(tokens::DIRECTIVE_EDITOR_MIN_HEIGHT)
             .hscrollbar_policy(gtk4::PolicyType::Never)
+            .margin_start(tokens::SPACE_6)
+            .margin_end(tokens::SPACE_6)
             .child(&custom_view)
             .build();
 
@@ -222,15 +224,7 @@ impl OpenVpnForm {
                 "Optional extra directives"
             })
             .build();
-        let custom_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .margin_top(tokens::SPACE_6)
-            .margin_bottom(tokens::SPACE_6)
-            .margin_start(tokens::SPACE_6)
-            .margin_end(tokens::SPACE_6)
-            .build();
-        custom_box.append(&custom_scroll);
-        custom_row.add_row(&custom_box);
+        custom_row.add_row(&custom_scroll);
 
         if !is_imported {
             adv_group.add(&ciphers_row);

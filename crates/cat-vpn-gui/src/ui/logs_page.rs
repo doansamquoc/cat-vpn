@@ -30,7 +30,7 @@ impl LogsPage {
             .cursor_visible(false)
             .monospace(true)
             .wrap_mode(gtk4::WrapMode::WordChar)
-            .css_classes(["log-view"])
+            .css_classes(["log-view", "connection-logs"])
             .build();
 
         let actions = gio::SimpleActionGroup::new();
