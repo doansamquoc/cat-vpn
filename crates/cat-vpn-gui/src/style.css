@@ -48,36 +48,15 @@
     border: 1px solid @app_card_border;
 }
 
-.hero-card {
-    padding: 15px;
-}
-
-.hero-card .dim-label,
 row .subtitle {
     opacity: 0.85;
 }
 
-.profile-title {
-    font-size: 1.65em;
-    font-weight: 700;
-}
-
-.connection-status {
-    font-weight: 600;
-    font-size: 0.95em;
-}
-
-.connection-status.disconnected,
-.connection-status.error {
-    color: @app_error;
-}
-
-.connection-status.connecting {
-    color: @app_warning;
-}
-
-.connection-status.connected {
-    color: @app_success;
+.profile-actions > button,
+.profile-actions > menubutton > button {
+    min-height: 28px;
+    min-width: 16px;
+    padding: 0 6px;
 }
 
 .traffic-chart {

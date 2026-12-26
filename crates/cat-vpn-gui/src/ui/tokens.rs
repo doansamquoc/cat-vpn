@@ -38,7 +38,6 @@ pub const DRAWER_WIDTH: i32 = 244;
 pub const SIDEBAR_MIN_WIDTH: f64 = 236.0;
 pub const SIDEBAR_MAX_WIDTH: f64 = 250.0;
 pub const DIALOG_WIDTH: i32 = 340;
-pub const APP_ICON_SIZE: i32 = 56;
 pub const NAV_ICON_SIZE: i32 = 16;
 pub const DIRECTIVE_EDITOR_MIN_HEIGHT: i32 = 100;
 pub const PROGRESS_LOG_MIN_HEIGHT: i32 = 180;
@@ -47,7 +46,7 @@ pub const TRAFFIC_CHART_HEIGHT: i32 = 68;
 // Tokens mirrored by `style.css` component rules. They stay here as the
 // canonical values even when no Rust widget reads them directly.
 #[allow(dead_code)]
-pub const CARD_PADDING: i32 = 15;
+pub const PROFILE_ACTION_MIN_HEIGHT: i32 = 28;
 #[allow(dead_code)]
 pub const MENU_ITEM_MIN_HEIGHT: i32 = 32;
 #[allow(dead_code)]
@@ -117,6 +116,9 @@ mod tests {
     #[test]
     fn css_stylesheet_mirrors_geometry_tokens() {
         let css = include_str!("../style.css");
+        assert!(css.contains(&format!(
+            ".profile-actions > menubutton > button {{\n    min-height: {PROFILE_ACTION_MIN_HEIGHT}px;\n    min-width: {NAV_ICON_SIZE}px;\n    padding: 0 {SPACE_6}px;"
+        )));
         for rule in [
             format!("min-height: {MENU_ITEM_MIN_HEIGHT}px;"),
             format!("min-width: {MENU_ITEM_MIN_WIDTH}px;"),
@@ -124,7 +126,6 @@ mod tests {
             format!("border-radius: {RADIUS_MENU}px;"),
             format!("border-radius: {RADIUS_SM}px;"),
             format!("border-radius: {RADIUS_PILL}px;"),
-            format!("padding: {CARD_PADDING}px;"),
         ] {
             assert!(
                 css.contains(&rule),

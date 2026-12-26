@@ -41,6 +41,7 @@ struct ControllerState {
     store: ProfileStore,
     profiles: Vec<VpnProfile>,
     selected_profile_id: Option<Uuid>,
+    expanded_profile_id: Option<Uuid>,
     settings: AppSettings,
     desktop_theme: DesktopTheme,
     sessions: BTreeMap<u64, StatusSnapshot>,
@@ -106,6 +107,7 @@ impl MainController {
             store,
             profiles,
             selected_profile_id,
+            expanded_profile_id: None,
             settings,
             desktop_theme: initial_desktop_theme,
             sessions: BTreeMap::new(),
@@ -313,9 +315,15 @@ impl MainController {
         let Some(ui) = self.ui.borrow().clone() else {
             return;
         };
+        {
+            let mut st = self.state.borrow_mut();
+            if st.selected_profile_id != st.expanded_profile_id {
+                st.expanded_profile_id = None;
+            }
+        }
         let st = self.state.borrow();
         ui.main_page
-            .update_profiles(&st.profiles, st.selected_profile_id, &st.sessions);
+            .update_profiles(&st.profiles, st.expanded_profile_id, &st.sessions);
         drop(st);
         self.refresh_status();
     }
@@ -325,12 +333,9 @@ impl MainController {
             return;
         }
         let st = self.state.borrow();
-        let selected = st
-            .selected_profile_id
-            .and_then(|id| st.profiles.iter().find(|p| p.id == id));
         self.view()
             .main_page
-            .update_status(&st.status, selected, now_epoch_secs());
+            .update_status(&st.status, now_epoch_secs());
     }
 
     fn sync_tray(&self) {
@@ -616,6 +621,14 @@ impl MainController {
                     .is_none_or(|new| new.profile_id != old.profile_id)
             });
 
+        let expanded_id = self.state.borrow().expanded_profile_id;
+        let keep_expanded = expanded_id.filter(|pid| {
+            let pid_str = pid.to_string();
+            new_map.values().any(|s| {
+                s.state == ConnectionState::Connected
+                    && s.profile_id.as_deref() == Some(pid_str.as_str())
+            })
+        });
         let status = selected_status(&new_map, selected_id);
         let state_changed = status.state != old_state || profiles_changed;
 
@@ -659,6 +672,7 @@ impl MainController {
             let mut st = self.state.borrow_mut();
             st.sessions = new_map;
             st.status = status.clone();
+            st.expanded_profile_id = keep_expanded;
         }
 
         // Status and byte-count events must not destroy profile rows or open menus.
@@ -917,33 +931,6 @@ impl MainController {
         }
     }
 
-    fn reopen_auth_url(&self) {
-        let url = {
-            let st = self.state.borrow();
-            st.status.auth_url.clone().or_else(|| {
-                st.sessions
-                    .values()
-                    .filter(|s| s.state == ConnectionState::WaitingForBrowserAuth)
-                    .find_map(|s| s.auth_url.clone())
-            })
-        };
-        if let Some(u) = url {
-            self.open_browser_url(&u);
-        }
-    }
-
-    fn select_profile(&self, id: Uuid) {
-        {
-            let mut st = self.state.borrow_mut();
-            st.selected_profile_id = Some(id);
-            st.settings.last_profile_id = Some(id);
-            let _ = st.store.save_settings(&st.settings);
-            st.status = selected_status(&st.sessions, Some(id));
-        }
-        self.refresh_ui();
-        self.sync_tray();
-    }
-
     fn active_session_for_profile(&self, id: Uuid) -> Option<u64> {
         let id_str = id.to_string();
         let st = self.state.borrow();
@@ -969,18 +956,33 @@ impl MainController {
         }
     }
 
-    fn toggle_selected_connection(&self) {
-        let selected_id = self.state.borrow().selected_profile_id;
-        let Some(id) = selected_id else {
-            return;
-        };
-        if let Some(session_id) = self.active_session_for_profile(id) {
-            let _ = self
-                .helper_tx
-                .try_send(HelperCommand::DisconnectSession(session_id));
-        } else {
-            self.connect_profile(id);
+    fn toggle_details(&self, id: Uuid) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.expanded_profile_id == Some(id) {
+                st.expanded_profile_id = None;
+            } else {
+                let id_str = id.to_string();
+                let connected = st.sessions.values().any(|s| {
+                    s.state == ConnectionState::Connected
+                        && s.profile_id.as_deref() == Some(id_str.as_str())
+                });
+                if !connected {
+                    return;
+                }
+                st.expanded_profile_id = Some(id);
+                st.selected_profile_id = Some(id);
+                st.settings.last_profile_id = Some(id);
+                let _ = st.store.save_settings(&st.settings);
+                st.status = selected_status(&st.sessions, Some(id));
+            }
         }
+        let status = self.state.borrow().status.clone();
+        self.history
+            .borrow_mut()
+            .update(&status, std::time::Instant::now());
+        self.refresh_ui();
+        self.sync_tray();
     }
 
     fn toggle_profile(&self, id: Uuid) {

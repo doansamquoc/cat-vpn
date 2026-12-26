@@ -56,9 +56,7 @@ impl WindowUi {
         let weak_logs = weak.clone();
         let weak_settings = weak.clone();
         let weak_about = weak.clone();
-        let weak_primary = weak.clone();
-        let weak_auth_url = weak.clone();
-        let weak_select = weak.clone();
+        let weak_details = weak.clone();
         let weak_connect = weak.clone();
         let weak_disconnect = weak.clone();
         let weak_edit = weak.clone();
@@ -100,19 +98,9 @@ impl WindowUi {
                         c.open_about();
                     }
                 }),
-                on_primary_action: Rc::new(move || {
-                    if let Some(c) = weak_primary.upgrade() {
-                        c.toggle_selected_connection();
-                    }
-                }),
-                on_open_auth_url: Rc::new(move || {
-                    if let Some(c) = weak_auth_url.upgrade() {
-                        c.reopen_auth_url();
-                    }
-                }),
-                on_select_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_select.upgrade() {
-                        c.select_profile(id);
+                on_toggle_details: Rc::new(move |id| {
+                    if let Some(c) = weak_details.upgrade() {
+                        c.toggle_details(id);
                     }
                 }),
                 on_connect_profile: Rc::new(move |id| {

@@ -251,6 +251,68 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
     ctrl.present();
     assert!(commands.is_empty());
 
+    let profile = VpnProfile::new_manual("Office VPN".into(), Default::default());
+    let profile_id = profile.id;
+    ctrl.state.borrow_mut().profiles.push(profile);
+    let connected = StatusSnapshot {
+        session_id: 1,
+        state: ConnectionState::Connected,
+        profile_id: Some(profile_id.to_string()),
+        ..Default::default()
+    };
+    let profile_actions = || {
+        tracked_widgets(ctrl.view().main_page.page.upcast_ref())
+            .into_iter()
+            .filter_map(|widget| widget.upgrade())
+            .find(|widget| widget.has_css_class("profile-actions"))
+            .unwrap()
+    };
+    for theme in [ThemePreference::Light, ThemePreference::Dark] {
+        apply_theme(theme, None);
+        ctrl.apply_sessions(Vec::new(), false);
+        let actions = profile_actions();
+        assert!(actions.has_css_class("linked"));
+        assert!(actions.last_child().unwrap().is::<gtk4::MenuButton>());
+
+        ctrl.apply_sessions(vec![connected.clone()], false);
+        for (before, after) in [
+            ("pan-down-symbolic", Some(profile_id)),
+            ("pan-up-symbolic", None),
+        ] {
+            let expand = profile_actions()
+                .last_child()
+                .unwrap()
+                .downcast::<gtk4::Button>()
+                .unwrap();
+            assert_eq!(expand.icon_name().as_deref(), Some(before));
+            expand.emit_clicked();
+            assert_eq!(ctrl.state.borrow().expanded_profile_id, after);
+        }
+    }
+
+    ctrl.state
+        .borrow_mut()
+        .profiles
+        .extend((1..=20).map(|i| VpnProfile::new_manual(format!("VPN {i}"), Default::default())));
+    ctrl.refresh_ui();
+    settle();
+    let row_actions = profile_actions();
+    let card = row_actions
+        .ancestor(gtk4::ScrolledWindow::static_type())
+        .unwrap()
+        .downcast::<gtk4::ScrolledWindow>()
+        .unwrap();
+    assert!(card.has_css_class("card"));
+    let page = &ctrl.view().main_page.page;
+    let card_bounds = card.compute_bounds(page).unwrap();
+    let row_y = row_actions.compute_bounds(page).unwrap().y();
+    let scroll = card.vadjustment();
+    assert!(scroll.upper() > scroll.page_size());
+    scroll.set_value(scroll.upper() - scroll.page_size());
+    settle();
+    assert_eq!(card.compute_bounds(page).unwrap(), card_bounds);
+    assert!(row_actions.compute_bounds(page).unwrap().y() < row_y);
+
     ctrl.quit_app();
     assert!(matches!(commands.try_recv(), Ok(HelperCommand::Disconnect)));
     ctrl.view().window.destroy();
