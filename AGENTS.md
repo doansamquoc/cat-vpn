@@ -5,8 +5,8 @@
 Cat VPN is a Linux graphical VPN connection manager built with Rust 2021, GTK4, and libadwaita. The helper has backends for the system OpenVPN and WireGuard engines.
 
 - `crates/cat-vpn-core/src/` owns profile storage, VPN configuration parsing and sanitization, engine manifests, and shared D-Bus types.
-- `crates/cat-vpn-helper/src/` owns the privileged D-Bus service, PolicyKit authorization, package management, and VPN backends.
-- `crates/cat-vpn-gui/src/` owns the desktop application, tray, and global menu. Place UI components in `ui/` and shared styling in `style.css`.
+- `crates/cat-vpn-helper/src/` owns the privileged D-Bus service, PolicyKit authorization, package management, and VPN backends. Sessions are keyed by a numeric `session_id`; keep the legacy single-session D-Bus methods/signals as wrappers over the multi-session API and state. The session manager enforces one active full-tunnel session, stops duplicate sessions for the same profile, and prefixes logs with `[profile #session_id]`.
+- `crates/cat-vpn-gui/src/` owns the desktop application, tray, and global menu. Place UI components in `ui/` and shared styling in `style.css`. The window tracks multiple active sessions and routes authentication prompts by `session_id`.
 - `assets/icons/` contains the shared SVG application and tray icon. `packaging/` contains Debian scripts, systemd units, D-Bus configuration, and PolicyKit policies. Generated packages belong in `dist/`.
 
 ## Build and Development
@@ -35,10 +35,12 @@ Keep every page, dialog, menu, and control visually consistent.
 
 Follow rustfmt defaults, four-space indentation, `snake_case` modules and functions, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Run `cargo fmt --all -- --check` and keep dependencies centralized where practical.
 
-Use local `#[cfg(test)]` modules with `#[test]` or `#[tokio::test]`. Name tests after observable behavior. No numeric coverage threshold is configured. Add regression coverage for parsing, authentication, connection transitions, and traffic sampling. Test desktop changes in both light and dark mode, including closing to tray and reopening during a connection.
+Use local `#[cfg(test)]` modules with `#[test]` or `#[tokio::test]`. Name tests after observable behavior. No numeric coverage threshold is configured. Add regression coverage for parsing, authentication, connection transitions, traffic sampling, multi-session lifecycle, full-tunnel conflict handling, and log redaction. Test desktop changes in both light and dark mode, including closing to tray and reopening during a connection.
+
+The OpenVPN backend must not auto-reconnect when the server halts a session (`Halt command was pushed by server` / `EXITING,server-pushed-halt`); backends should classify it as a non-retryable failure.
 
 Keep background work event-driven. Update tray and global menu state only when it changes, suspend invisible UI updates, and bound log and chart history.
 
 ## Security and Contributions
 
-Preserve the GUI/helper privilege boundary and validate untrusted VPN configuration. Keep credentials, private keys, and sensitive logs out of commits. Use short imperative commit subjects, describe PR changes and test results, and include screenshots for visible UI changes. See [README.md](README.md) for installation and usage instructions.
+Preserve the GUI/helper privilege boundary and validate untrusted VPN configuration. Keep credentials, private keys, and sensitive logs out of commits. Helper log output, session errors, and exported logs must redact management credentials, `WEB_AUTH`/`OPEN_URL` values, SAML `RelayState` values, and `auth-token-user`/`auth-token` values. The `logs/` directory is untracked and can contain sensitive test output; never commit it. Use short imperative commit subjects, describe PR changes and test results, and include screenshots for visible UI changes. See [README.md](README.md) for installation and usage instructions.
