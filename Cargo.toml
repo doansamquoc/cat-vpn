@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2-beta.202612261029"
+version = "0.1.2-beta.202612261127"
 edition = "2021"
 license = "MIT"
 authors = ["Cat VPN Contributors"]
