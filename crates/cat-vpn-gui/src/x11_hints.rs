@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use x11rb::connection::Connection as X11Connection;
 use x11rb::properties::WmSizeHints;
-use x11rb::protocol::xproto::{ConnectionExt as _, PropMode};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -29,6 +29,18 @@ pub fn build_fixed_motif_hints() -> [u32; 5] {
     [flags, functions, decorations, 0, 0]
 }
 
+/// ICCCM WM_CLASS (instance, class) set to the application id so XWayland
+/// windows resolve to io.github.catvpn.desktop (StartupWMClass) in the shell.
+fn wm_class_value() -> Vec<u8> {
+    let id = crate::app::APP_ID.as_bytes();
+    let mut value = Vec::with_capacity(id.len() * 2 + 2);
+    value.extend_from_slice(id);
+    value.push(0);
+    value.extend_from_slice(id);
+    value.push(0);
+    value
+}
+
 fn apply_with_conn(
     conn: &RustConnection,
     motif_atom: u32,
@@ -38,6 +50,21 @@ fn apply_with_conn(
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let mut changed = false;
     let desired_motif = build_fixed_motif_hints();
+
+    let wm_class = wm_class_value();
+    let current_class = conn
+        .get_property(false, xid, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?
+        .reply()?;
+    if current_class.value != wm_class {
+        conn.change_property8(
+            PropMode::REPLACE,
+            xid,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            &wm_class,
+        )?;
+        changed = true;
+    }
 
     let current_motif = conn
         .get_property(false, xid, motif_atom, motif_atom, 0, 5)?
@@ -108,6 +135,17 @@ mod tests {
     const MWM_FUNC_MAXIMIZE: u32 = 1 << 4;
     const MWM_DECOR_RESIZEH: u32 = 1 << 2;
     const MWM_DECOR_MAXIMIZE: u32 = 1 << 6;
+
+    #[test]
+    fn wm_class_matches_desktop_entry() {
+        let expected = format!("{0}\0{0}\0", crate::app::APP_ID);
+        assert_eq!(wm_class_value(), expected.into_bytes());
+        let desktop = include_str!("../../../packaging/io.github.catvpn.desktop");
+        let startup_class = desktop
+            .lines()
+            .find_map(|line| line.strip_prefix("StartupWMClass="));
+        assert_eq!(startup_class, Some(crate::app::APP_ID));
+    }
 
     #[test]
     fn fixed_motif_hints_exclude_resize_and_maximize() {
