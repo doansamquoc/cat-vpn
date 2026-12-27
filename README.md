@@ -40,7 +40,7 @@ Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, 
 ### Ubuntu / Debian
 
 ```sh
-sudo apt install ./dist/cat-vpn_0.1.0~beta.202612191200-1_amd64.deb
+sudo apt install ./dist/cat-vpn_0.1.2~beta.202612271304-1_amd64.deb
 ```
 
 ### Fedora
@@ -63,17 +63,23 @@ cat-vpn
 
 ## Quick Start
 
-1. In **Settings**, install the engine for your VPN if needed. Open the navigation menu and choose **Import Profile** or **Add Manually**.
-2. Select a profile and click **Connect**. Repeat for other profiles to run several VPN sessions concurrently; each profile can be disconnected independently.
+1. In **Settings**, install the engine for your VPN if needed. Click **+** and choose **Import From File…** or **Add Manually…**.
+2. Click **Connect** next to a profile. Repeat for other profiles to run several VPN sessions concurrently.
 3. Complete any credentials, OTP, certificate passphrase, or browser sign-in prompts requested by the server.
-4. View connection information and live traffic on the home screen. Use **Connection Logs** for troubleshooting.
-5. Click **Disconnect** to end a connection. With **Minimize to System Tray** enabled, closing the window keeps VPN sessions connected.
+4. Connected profiles move to the top, and the latest connection opens its details and live traffic automatically. Use the arrow next to a connected profile to open or close its details. Use **Connection Logs** for troubleshooting.
+5. Click **Disconnect** next to a profile to end that session.
+
+The dashboard header shows a different tip every five seconds. When a VPN connects, the header shows the connected count immediately, then alternates between the count and tips.
 
 Only one full-tunnel session can be active at a time. Connecting a second full-tunnel profile is rejected, while split-tunnel profiles can run alongside it. WireGuard sessions use per-session interfaces, routing tables, and firewall marks; OpenVPN sessions run separate management sockets. If the VPN server halts a session (for example, another login with the same user replaced it), Cat VPN reports the reason and does not auto-reconnect that session.
 
 Open **Settings** to manage the installed VPN engines, appearance, notifications, and startup behavior.
 
-### Memory use in the system tray
+### System tray
+
+The **Profiles** menu shows the connected count when at least one VPN is connected. Select a profile in that menu to connect or disconnect it. Use **Disconnect All** to stop all active sessions. With **Desktop Notifications** enabled, Cat VPN shows the profile name when it starts connecting, even when the window is closed.
+
+With **Minimize to System Tray** enabled, closing the window keeps VPN sessions connected.
 
 Closing Home, Connection Logs, or Settings to the tray normally frees the GTK window. Reopening it rebuilds the last page and may take a little longer. Cat VPN keeps unfinished profile edits, authentication prompts, file pickers, and package operations alive. It stores up to 2,000 connection log entries and 30 recent traffic samples in the desktop session. The package progress dialog shows the latest 500 lines.
 

@@ -29,7 +29,7 @@ Keep every page, dialog, menu, and control visually consistent.
 - **Design tokens:** shared colors are named GTK colors at the top of `crates/cat-vpn-gui/src/style.css` (`@app_accent`, `@app_success`, `@app_warning`, `@app_error`, surface/border and hover tokens). Use these tokens instead of raw colors or one-off `alpha(...)` values. Shared spacing, margins, sizes, radii, and chart colors live in `crates/cat-vpn-gui/src/ui/tokens.rs` (`SPACE_*` and semantic constants). GTK 4.14 CSS supports named colors but has no custom properties for lengths, so keep component rules in `style.css` in sync with the Rust geometry tokens; the token tests guard the mirrored values.
 - **Menus and popovers:** build custom dropdown menus with `crates/cat-vpn-gui/src/ui/menu.rs` (`menu_popover`, `menu_item_button`, `menu_button`, `connect_action_item`) instead of constructing raw `gtk4::Popover`/`MenuButton` menus. All custom menu items use `.app-menu-item`: regular font weight, compact height/padding matching libadwaita menus, rounded corners, and no dividers. Pass `true` to `menu_item_button` for destructive or warning actions so only the label turns red (`@app_error`).
 - **Native controls:** prefer libadwaita widgets (`adw::ComboRow`, `adw::AlertDialog`, `adw::EntryRow`, `adw::SwitchRow`, `adw::PreferencesGroup`, etc.) for standard selection, form, and confirmation flows.
-- **Shared component classes:** reuse the semantic classes in `style.css` (`.card`/`.boxed-list`, `.connection-status.*`, `.metric-*`, `.traffic-*`, `.log-view`) and standard action classes (`suggested-action`, `destructive-action`, `flat`, `pill`). Add a shared token or class before introducing page-specific styling.
+- **Shared component classes:** reuse the semantic classes in `style.css` (`.card`/`.boxed-list`, `.profile-actions`, `.metric-*`, `.traffic-*`, `.log-view`) and standard action classes (`suggested-action`, `destructive-action`, `flat`, `pill`). Add a shared token or class before introducing page-specific styling.
 
 ## Coding and Testing
 
@@ -39,7 +39,7 @@ Use local `#[cfg(test)]` modules with `#[test]` or `#[tokio::test]`. Name tests 
 
 The OpenVPN backend must not auto-reconnect when the server halts a session (`Halt command was pushed by server` / `EXITING,server-pushed-halt`); backends should classify it as a non-retryable failure.
 
-Keep background work event-driven. Update tray and global menu state only when it changes, suspend invisible UI updates, and bound log and chart history.
+Keep background work event-driven. Update tray and global menu state only when it changes, suspend invisible UI updates, and bound log and chart history. Count only `Connected` sessions in the dashboard and tray. Run the dashboard tip rotation only while its widget is mapped, and send connection notifications on state transitions.
 
 ## Security and Contributions
 
