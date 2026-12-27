@@ -36,7 +36,7 @@ Cat VPN manages system-installed engines. The helper resolves an engine ID to a 
 
 ## Installation
 
-Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, system D-Bus, and PolicyKit. A desktop Secret Service provider enables optional password, key passphrase, and WireGuard key storage. Engine management automatically detects `apt` (Debian/Ubuntu), `dnf5`/`dnf` (Fedora), and `pacman` (Arch Linux).
+Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, system D-Bus, and PolicyKit. A desktop Secret Service provider stores saved passwords, key passphrases, OpenVPN private/TLS keys, and WireGuard keys securely in the OS keyring. Engine management automatically detects `apt` (Debian/Ubuntu), `dnf5`/`dnf` (Fedora), and `pacman` (Arch Linux) and requires administrator authorization.
 
 ### Ubuntu / Debian
 
@@ -160,8 +160,10 @@ GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- \
 
 ## Configuration and Troubleshooting
 
-- Profiles are stored in `~/.local/share/cat-vpn/profiles/` by default. Settings are stored in `~/.config/cat-vpn/settings.json`. XDG directory overrides are respected.
-- Saved passwords and key passphrases are stored using the desktop Secret Service when available.
+- Profiles are stored in `~/.local/share/cat-vpn/profiles/` by default. Settings are stored in `~/.config/cat-vpn/settings.json`. XDG directory overrides are respected. Profile and runtime files are written atomically with owner-only (`0600`/`0700`) permissions.
+- Saved passwords, key passphrases, OpenVPN private and TLS keys, and WireGuard private/preshared keys are stored in the desktop Secret Service (OS keyring) rather than plaintext profile files. Legacy OpenVPN profiles with embedded private or TLS keys are migrated to the keyring automatically on startup when available.
+- WireGuard configuration is streamed to `wg setconf` over standard input instead of temporary key files, authentication and `WEB_AUTH` D-Bus signals are unicast to the owning session client, and sensitive in-memory buffers are zeroized after use.
+- Engine installation, repair, and removal use a separate PolicyKit action (`io.github.catvpn.manage-engines`) requiring administrator authentication, distinct from regular VPN session management (`io.github.catvpn.manage`).
 - Use **Connection Logs** to inspect or export connection messages. Exported logs redact passwords, usernames, WEB_AUTH/SAML URLs, and auth tokens, and include the profile name and session ID on each line. For helper diagnostics, use `journalctl -u cat-vpn-helper.service` on a systemd-based installation.
 - Profiles that use `redirect-gateway` (or WireGuard `0.0.0.0/0` / `::/0`) count as full-tunnel. Only one can be active at a time.
 - Old exported log files may still contain sensitive data from before redaction was added; delete them before sharing and prefer exporting a fresh log.
