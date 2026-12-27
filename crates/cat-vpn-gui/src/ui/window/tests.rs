@@ -566,3 +566,33 @@ fn session_notifications_name_disconnected_and_errored_vpns_per_session() {
     );
     assert!(session_notifications(&err_map, &BTreeMap::new(), &profiles).is_empty());
 }
+
+#[test]
+fn profile_requires_keyring_detects_wireguard_and_keyed_openvpn_profiles() {
+    let wg = VpnProfile::new_manual_config(
+        "WG".into(),
+        cat_vpn_core::ProtocolConfig::WireGuard(Default::default()),
+    );
+    assert!(profile_requires_keyring(&wg));
+
+    let ovpn_saml = VpnProfile::new_manual("SAML".into(), Default::default());
+    assert!(!profile_requires_keyring(&ovpn_saml));
+
+    let ovpn_manual_key = VpnProfile::new_manual(
+        "mTLS".into(),
+        cat_vpn_core::OpenVpnConfig {
+            has_client_key: true,
+            ..Default::default()
+        },
+    );
+    assert!(profile_requires_keyring(&ovpn_manual_key));
+
+    let ovpn_imported_placeholder = VpnProfile::new_imported(
+        "Imported".into(),
+        cat_vpn_core::ProtocolConfig::OpenVpn(cat_vpn_core::OpenVpnConfig {
+            raw_ovpn: Some("client\n# [cat-vpn:keyring:tls-crypt]\n".into()),
+            ..Default::default()
+        }),
+    );
+    assert!(profile_requires_keyring(&ovpn_imported_placeholder));
+}

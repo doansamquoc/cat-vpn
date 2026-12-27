@@ -61,6 +61,7 @@ pub fn build_protocol_form(
             editing,
             profile.id,
             runtime,
+            on_error,
         )),
     }
 }

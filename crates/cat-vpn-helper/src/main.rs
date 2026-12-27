@@ -27,11 +27,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    let dns = Arc::new(DnsManager::new());
+    let dns = Arc::new(DnsManager::new()?);
     let registry = BackendRegistry::builtin();
 
     let activity = Arc::new(AtomicU64::new(now_epoch()));
-    let session_manager = SessionManager::new(Arc::new(registry), dns, Arc::clone(&activity));
+    let session_manager = SessionManager::new(Arc::new(registry), dns, Arc::clone(&activity))?;
     session_manager.recover_orphans_on_startup().await;
 
     let service = HelperService::new(Arc::clone(&session_manager), Arc::clone(&activity));

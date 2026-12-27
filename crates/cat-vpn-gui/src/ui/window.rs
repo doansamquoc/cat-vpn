@@ -7,8 +7,8 @@ use crate::desktop_theme::{detect_initial_theme_fast, DesktopTheme};
 use crate::global_menu::{GlobalMenuCommand, GlobalMenuHandle};
 use crate::i18n::{self, tr, trf};
 use crate::secrets::{
-    delete_all_profile_secrets, load_profile_secrets, store_profile_secrets, store_secret,
-    KIND_KEY_PASSPHRASE, KIND_PASSWORD,
+    copy_profile_secrets, delete_all_profile_secrets, load_profile_secrets, store_profile_secrets,
+    store_secret, SecretError, KIND_KEY_PASSPHRASE, KIND_PASSWORD,
 };
 use crate::traffic_history::TrafficHistory;
 use crate::tray::{CatTray, TrayCommand, TrayProfileItem};
@@ -19,7 +19,8 @@ use crate::ui::nav_drawer::{NavDrawer, NavDrawerCallbacks};
 use crate::ui::profile_form::build_profile_form_page;
 use crate::ui::settings_page::{apply_theme, EngineActionCallbacks, SettingsPage};
 use cat_vpn_core::{
-    import_profile_file, now_epoch_secs, validate_auth_url, AppSettings, AuthMode, AuthPromptKind,
+    extract_profile_openvpn_secrets, import_profile_file, now_epoch_secs,
+    ovpn_has_keyring_placeholders, validate_auth_url, AppSettings, AuthMode, AuthPromptKind,
     AuthPromptRequest, ConnectRequest, ConnectionState, EngineStatusInfo, LogEntry, ProfileSource,
     ProfileStore, StatusSnapshot, VpnProfile, VpnProtocol,
 };
@@ -30,11 +31,12 @@ use ksni::Handle as TrayHandle;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 use tracing::{error, warn};
 use uuid::Uuid;
 use view::WindowUi;
+use zeroize::Zeroize;
 
 const MAX_LOG_LINES: usize = 2000;
 
@@ -175,13 +177,107 @@ impl MainController {
             });
         }
 
-        // Auto-connect profiles marked for startup
-        let startup_profiles = startup_auto_connect_ids(&ctrl.state.borrow().profiles);
-        for pid in startup_profiles {
-            ctrl.connect_profile(pid);
-        }
+        // Migrate any legacy plaintext OpenVPN keys into the OS keyring before startup auto-connect.
+        ctrl.migrate_legacy_openvpn_secrets_and_autoconnect();
 
         ctrl
+    }
+
+    fn migrate_legacy_openvpn_secrets_and_autoconnect(self: &Rc<Self>) {
+        let mut pending_migrations: Vec<(VpnProfile, HashMap<String, Option<String>>)> = Vec::new();
+        {
+            let st = self.state.borrow();
+            for profile in &st.profiles {
+                if profile.protocol != VpnProtocol::OpenVpn {
+                    continue;
+                }
+                let mut migrated = profile.clone();
+                let extracted = extract_profile_openvpn_secrets(&mut migrated);
+                if !extracted.is_empty() {
+                    let secret_opts = extracted.into_iter().map(|(k, v)| (k, Some(v))).collect();
+                    pending_migrations.push((migrated, secret_opts));
+                }
+            }
+        }
+
+        if pending_migrations.is_empty() {
+            let startup_profiles = startup_auto_connect_ids(&self.state.borrow().profiles);
+            for pid in startup_profiles {
+                self.connect_profile(pid);
+            }
+            return;
+        }
+
+        let (tx, rx) = async_channel::bounded::<Vec<(VpnProfile, Result<(), SecretError>)>>(1);
+        self.rt_handle.spawn(async move {
+            let mut results = Vec::with_capacity(pending_migrations.len());
+            for (profile, mut secret_opts) in pending_migrations {
+                let res = store_profile_secrets(profile.id, &profile.name, &secret_opts).await;
+                for s in secret_opts.values_mut().flatten() {
+                    s.zeroize();
+                }
+                results.push((profile, res));
+            }
+            let _ = tx.send(results).await;
+        });
+
+        let c = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            if let Ok(results) = rx.recv().await {
+                let mut migrated_count = 0_usize;
+                let mut first_err: Option<String> = None;
+                {
+                    let mut st = c.state.borrow_mut();
+                    for (profile, res) in results {
+                        match res {
+                            Ok(()) => {
+                                if let Err(e) = st.store.save_profile(&profile) {
+                                    warn!("Failed to rewrite migrated profile {}: {e}", profile.id);
+                                } else {
+                                    migrated_count += 1;
+                                }
+                            }
+                            Err(e) => {
+                                warn!(
+                                    "Skipping plaintext key cleanup for '{}' because keyring save failed: {e}",
+                                    profile.name
+                                );
+                                if first_err.is_none() {
+                                    first_err = Some(e.to_string());
+                                }
+                            }
+                        }
+                    }
+                    if migrated_count > 0 {
+                        st.profiles = st.store.list_profiles().unwrap_or_default();
+                    }
+                }
+                if migrated_count > 0 {
+                    c.record_log(LogEntry {
+                        timestamp_secs: now_epoch_secs(),
+                        level: "INFO".into(),
+                        message: format!(
+                            "Migrated OpenVPN keys for {migrated_count} profile(s) to system keyring"
+                        ),
+                    });
+                    c.refresh_ui();
+                    c.sync_tray();
+                }
+                if let Some(err) = first_err {
+                    let msg = trf!("keyring-migration-warning", error = err);
+                    c.record_log(LogEntry {
+                        timestamp_secs: now_epoch_secs(),
+                        level: "WARN".into(),
+                        message: msg.clone(),
+                    });
+                    c.show_toast(&msg);
+                }
+            }
+            let startup_profiles = startup_auto_connect_ids(&c.state.borrow().profiles);
+            for pid in startup_profiles {
+                c.connect_profile(pid);
+            }
+        });
     }
 
     fn visible(&self) -> bool {
@@ -972,7 +1068,7 @@ impl MainController {
         self.sync_tray();
     }
 
-    fn toggle_profile(&self, id: Uuid) {
+    fn toggle_profile(self: &Rc<Self>, id: Uuid) {
         if let Some(session_id) = self.active_session_for_profile(id) {
             let _ = self
                 .helper_tx
@@ -982,20 +1078,44 @@ impl MainController {
         }
     }
 
-    fn connect_profile(&self, id: Uuid) {
-        let mut req = {
+    fn connect_profile(self: &Rc<Self>, id: Uuid) {
+        let (mut req, requires_keyring) = {
             let st = self.state.borrow();
             let Some(p) = st.profiles.iter().find(|p| p.id == id) else {
                 self.show_toast(&tr("profile-not-found"));
                 return;
             };
-            ConnectRequest::from_profile(p)
+            (ConnectRequest::from_profile(p), profile_requires_keyring(p))
         };
 
         let helper_tx = self.helper_tx.clone();
+        let (err_tx, err_rx) = async_channel::bounded::<SecretError>(1);
         self.rt_handle.spawn(async move {
-            req.secrets = load_profile_secrets(id, req.protocol).await;
-            let _ = helper_tx.send(HelperCommand::Connect(Box::new(req))).await;
+            match load_profile_secrets(id, req.protocol).await {
+                Ok(secrets) => {
+                    req.secrets = secrets;
+                    let _ = helper_tx.send(HelperCommand::Connect(Box::new(req))).await;
+                }
+                Err(err) => {
+                    let _ = err_tx.send(err).await;
+                    if !requires_keyring {
+                        let _ = helper_tx.send(HelperCommand::Connect(Box::new(req))).await;
+                    }
+                }
+            }
+        });
+
+        let c = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            if let Ok(err) = err_rx.recv().await {
+                let msg = trf!("keyring-load-failed", error = err.to_string());
+                c.record_log(LogEntry {
+                    timestamp_secs: now_epoch_secs(),
+                    level: "WARN".into(),
+                    message: msg.clone(),
+                });
+                c.show_toast(&msg);
+            }
         });
     }
 
@@ -1032,44 +1152,42 @@ impl MainController {
             match import_profile_file(&path) {
                 Ok(imported) => {
                     let profile = imported.profile;
-                    let pid = profile.id;
-                    let pname = profile.name.clone();
-                    {
-                        let mut st = c.state.borrow_mut();
-                        if let Err(e) = st.store.save_profile(&profile) {
-                            c.show_toast(&trf!("save-failed", error = e.to_string()));
-                            return;
-                        }
-                        st.profiles = st.store.list_profiles().unwrap_or_default();
-                    }
-                    if !imported.secrets.is_empty() {
-                        let secret_opts: std::collections::HashMap<String, Option<String>> =
-                            imported
-                                .secrets
-                                .into_iter()
-                                .map(|(k, v)| (k, Some(v)))
-                                .collect();
-                        let pname_for_keyring = pname.clone();
-                        c.rt_handle.spawn(async move {
-                            store_profile_secrets(pid, &pname_for_keyring, &secret_opts).await;
-                        });
-                    }
-                    for w in &imported.warnings {
-                        c.record_log(LogEntry {
-                            timestamp_secs: now_epoch_secs(),
-                            level: "WARN".into(),
-                            message: format!("[{pname}] {w}"),
-                        });
-                    }
-                    c.refresh_ui();
-                    c.sync_tray();
-                    if imported.warnings.is_empty() {
-                        c.show_toast(&trf!("imported-profile", name = pname.as_str()));
+                    let warnings = imported.warnings;
+                    if imported.secrets.is_empty() {
+                        c.finish_import_profile(profile, warnings);
                     } else {
-                        c.show_toast(&trf!(
-                            "imported-profile-with-warnings",
-                            name = pname.as_str()
-                        ));
+                        let pid = profile.id;
+                        let pname_for_keyring = profile.name.clone();
+                        let mut secret_opts: HashMap<String, Option<String>> = imported
+                            .secrets
+                            .into_iter()
+                            .map(|(k, v)| (k, Some(v)))
+                            .collect();
+                        let (tx, rx) = async_channel::bounded::<Result<(), SecretError>>(1);
+                        c.rt_handle.spawn(async move {
+                            let res =
+                                store_profile_secrets(pid, &pname_for_keyring, &secret_opts).await;
+                            for s in secret_opts.values_mut().flatten() {
+                                s.zeroize();
+                            }
+                            let _ = tx.send(res).await;
+                        });
+                        let c_done = Rc::clone(&c);
+                        glib::spawn_future_local(async move {
+                            match rx.recv().await {
+                                Ok(Ok(())) => c_done.finish_import_profile(profile, warnings),
+                                Ok(Err(err)) => {
+                                    let msg = trf!("keyring-save-failed", error = err.to_string());
+                                    c_done.record_log(LogEntry {
+                                        timestamp_secs: now_epoch_secs(),
+                                        level: "WARN".into(),
+                                        message: msg.clone(),
+                                    });
+                                    c_done.show_toast(&msg);
+                                }
+                                Err(_) => {}
+                            }
+                        });
                     }
                 }
                 Err(e) => {
@@ -1077,6 +1195,35 @@ impl MainController {
                 }
             }
         });
+    }
+
+    fn finish_import_profile(&self, profile: VpnProfile, warnings: Vec<String>) {
+        let pname = profile.name.clone();
+        {
+            let mut st = self.state.borrow_mut();
+            if let Err(e) = st.store.save_profile(&profile) {
+                self.show_toast(&trf!("save-failed", error = e.to_string()));
+                return;
+            }
+            st.profiles = st.store.list_profiles().unwrap_or_default();
+        }
+        for w in &warnings {
+            self.record_log(LogEntry {
+                timestamp_secs: now_epoch_secs(),
+                level: "WARN".into(),
+                message: format!("[{pname}] {w}"),
+            });
+        }
+        self.refresh_ui();
+        self.sync_tray();
+        if warnings.is_empty() {
+            self.show_toast(&trf!("imported-profile", name = pname.as_str()));
+        } else {
+            self.show_toast(&trf!(
+                "imported-profile-with-warnings",
+                name = pname.as_str()
+            ));
+        }
     }
 
     fn open_profile_form(self: &Rc<Self>, editing: Option<VpnProfile>) {
@@ -1097,11 +1244,45 @@ impl MainController {
     }
 
     fn save_profile(
-        &self,
+        self: &Rc<Self>,
         profile: VpnProfile,
-        secrets: std::collections::HashMap<String, Option<String>>,
+        mut secrets: HashMap<String, Option<String>>,
     ) {
+        if secrets.is_empty() {
+            self.finish_save_profile(profile);
+            return;
+        }
+
         let pid = profile.id;
+        let pname_for_keyring = profile.name.clone();
+        let (tx, rx) = async_channel::bounded::<Result<(), SecretError>>(1);
+        self.rt_handle.spawn(async move {
+            let res = store_profile_secrets(pid, &pname_for_keyring, &secrets).await;
+            for s in secrets.values_mut().flatten() {
+                s.zeroize();
+            }
+            let _ = tx.send(res).await;
+        });
+
+        let c = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            match rx.recv().await {
+                Ok(Ok(())) => c.finish_save_profile(profile),
+                Ok(Err(err)) => {
+                    let msg = trf!("keyring-save-failed", error = err.to_string());
+                    c.record_log(LogEntry {
+                        timestamp_secs: now_epoch_secs(),
+                        level: "WARN".into(),
+                        message: msg.clone(),
+                    });
+                    c.show_toast(&msg);
+                }
+                Err(_) => {}
+            }
+        });
+    }
+
+    fn finish_save_profile(&self, profile: VpnProfile) {
         let pname = profile.name.clone();
         {
             let mut st = self.state.borrow_mut();
@@ -1111,13 +1292,11 @@ impl MainController {
             }
             st.profiles = st.store.list_profiles().unwrap_or_default();
         }
-
-        let pname_for_keyring = pname.clone();
-        self.rt_handle.spawn(async move {
-            store_profile_secrets(pid, &pname_for_keyring, &secrets).await;
-        });
-
-        self.view().nav_view.pop();
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            if ui.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some("profile_form") {
+                ui.nav_view.pop();
+            }
+        }
         self.refresh_ui();
         self.sync_tray();
         self.show_toast(&trf!("saved-profile", name = pname.as_str()));
@@ -1159,15 +1338,36 @@ impl MainController {
         }
     }
 
-    fn duplicate_profile(&self, id: Uuid) {
+    fn duplicate_profile(self: &Rc<Self>, id: Uuid) {
         let mut st = self.state.borrow_mut();
         match st.store.duplicate_profile(id) {
-            Ok(_copy) => {
+            Ok(copy) => {
                 st.profiles = st.store.list_profiles().unwrap_or_default();
                 drop(st);
                 self.refresh_ui();
                 self.sync_tray();
                 self.show_toast(&tr("profile-duplicated"));
+
+                let copy_id = copy.id;
+                let copy_name = copy.name.clone();
+                let copy_proto = copy.protocol;
+                let (tx, rx) = async_channel::bounded::<Result<(), SecretError>>(1);
+                self.rt_handle.spawn(async move {
+                    let res = copy_profile_secrets(id, copy_id, &copy_name, copy_proto).await;
+                    let _ = tx.send(res).await;
+                });
+                let c = Rc::clone(self);
+                glib::spawn_future_local(async move {
+                    if let Ok(Err(err)) = rx.recv().await {
+                        let msg = trf!("keyring-save-failed", error = err.to_string());
+                        c.record_log(LogEntry {
+                            timestamp_secs: now_epoch_secs(),
+                            level: "WARN".into(),
+                            message: msg.clone(),
+                        });
+                        c.show_toast(&msg);
+                    }
+                });
             }
             Err(e) => self.show_toast(&trf!("duplicate-failed", error = e.to_string())),
         }
@@ -1214,7 +1414,9 @@ impl MainController {
             }
         }
         self.rt_handle.spawn(async move {
-            delete_all_profile_secrets(id).await;
+            if let Err(err) = delete_all_profile_secrets(id).await {
+                warn!("Failed to delete keyring secrets for profile {id}: {err}");
+            }
         });
         self.refresh_ui();
         self.sync_tray();
@@ -1337,7 +1539,7 @@ impl MainController {
     }
 
     fn save_prompt_credentials(
-        &self,
+        self: &Rc<Self>,
         pid: Uuid,
         kind: AuthPromptKind,
         username: &str,
@@ -1358,12 +1560,14 @@ impl MainController {
             pname = p.name.clone();
         }
 
-        let secret_owned = secret.to_string();
-        if secret_owned.is_empty() {
+        let mut secret_owned = secret.to_string();
+        if secret_owned.is_empty() || kind == AuthPromptKind::OtpChallenge {
+            secret_owned.zeroize();
             return;
         }
+        let (tx, rx) = async_channel::bounded::<Result<(), SecretError>>(1);
         self.rt_handle.spawn(async move {
-            match kind {
+            let res = match kind {
                 AuthPromptKind::UserPass => {
                     store_secret(
                         pid,
@@ -1371,7 +1575,7 @@ impl MainController {
                         &format!("Cat VPN: {pname}"),
                         &secret_owned,
                     )
-                    .await;
+                    .await
                 }
                 AuthPromptKind::PrivateKeyPassphrase => {
                     store_secret(
@@ -1380,9 +1584,23 @@ impl MainController {
                         &format!("Cat VPN Key: {pname}"),
                         &secret_owned,
                     )
-                    .await;
+                    .await
                 }
-                AuthPromptKind::OtpChallenge => {}
+                AuthPromptKind::OtpChallenge => Ok(()),
+            };
+            secret_owned.zeroize();
+            let _ = tx.send(res).await;
+        });
+        let c = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            if let Ok(Err(err)) = rx.recv().await {
+                let msg = trf!("keyring-save-failed", error = err.to_string());
+                c.record_log(LogEntry {
+                    timestamp_secs: now_epoch_secs(),
+                    level: "WARN".into(),
+                    message: msg.clone(),
+                });
+                c.show_toast(&msg);
             }
         });
     }
@@ -1598,6 +1816,20 @@ fn session_notifications(
         }
     }
     notifications
+}
+
+fn profile_requires_keyring(profile: &VpnProfile) -> bool {
+    match profile.protocol {
+        VpnProtocol::WireGuard => true,
+        VpnProtocol::OpenVpn => profile.openvpn().is_some_and(|ovpn| {
+            ovpn.has_client_key
+                || ovpn.has_tls_key
+                || ovpn
+                    .raw_ovpn
+                    .as_deref()
+                    .is_some_and(ovpn_has_keyring_placeholders)
+        }),
+    }
 }
 
 fn startup_auto_connect_ids(profiles: &[VpnProfile]) -> Vec<Uuid> {

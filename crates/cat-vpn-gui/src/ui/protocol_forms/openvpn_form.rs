@@ -1,12 +1,18 @@
 use crate::i18n::{tr, trf};
-use crate::secrets::{load_secret, KIND_KEY_PASSPHRASE, KIND_PASSWORD};
+use crate::secrets::{
+    load_secret, SecretError, KIND_KEY_PASSPHRASE, KIND_OVPN_CLIENT_KEY, KIND_OVPN_TLS_KEY,
+    KIND_PASSWORD,
+};
 use crate::ui::tokens;
-use cat_vpn_core::{parse_ovpn_summary, AuthMode, OpenVpnConfig, TlsKeyMode, TransportProto};
+use cat_vpn_core::{
+    extract_ovpn_secrets, ovpn_has_keyring_placeholders, parse_ovpn_summary, AuthMode,
+    OpenVpnConfig, TlsKeyMode, TransportProto,
+};
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use uuid::Uuid;
@@ -23,10 +29,15 @@ pub struct OpenVpnForm {
     username_row: adw::EntryRow,
     password_row: adw::PasswordEntryRow,
     key_pass_row: adw::PasswordEntryRow,
+    secrets_loaded: Rc<Cell<bool>>,
+    pw_dirty: Rc<Cell<bool>>,
+    kp_dirty: Rc<Cell<bool>>,
     ca_pem: Rc<RefCell<Option<String>>>,
     cert_pem: Rc<RefCell<Option<String>>>,
     key_pem: Rc<RefCell<Option<String>>>,
     tls_pem: Rc<RefCell<Option<String>>>,
+    initial_has_client_key: bool,
+    initial_has_tls_key: bool,
     tls_mode_row: adw::ComboRow,
     tls_dir_row: adw::ComboRow,
     ciphers_row: adw::EntryRow,
@@ -116,22 +127,69 @@ impl OpenVpnForm {
             .title(tr("key-passphrase-optional"))
             .build();
 
+        let secrets_loaded = Rc::new(Cell::new(!is_edit));
+        let pw_dirty = Rc::new(Cell::new(!is_edit));
+        let kp_dirty = Rc::new(Cell::new(!is_edit));
+        let populating = Rc::new(Cell::new(false));
+        {
+            let dirty = Rc::clone(&pw_dirty);
+            let pop = Rc::clone(&populating);
+            password_row.connect_changed(move |_| {
+                if !pop.get() {
+                    dirty.set(true);
+                }
+            });
+        }
+        {
+            let dirty = Rc::clone(&kp_dirty);
+            let pop = Rc::clone(&populating);
+            key_pass_row.connect_changed(move |_| {
+                if !pop.get() {
+                    dirty.set(true);
+                }
+            });
+        }
+
         if is_edit {
             let pw_row_clone = password_row.clone();
             let kp_row_clone = key_pass_row.clone();
-            let (tx, rx) = async_channel::bounded::<(Option<String>, Option<String>)>(1);
+            let loaded_flag = Rc::clone(&secrets_loaded);
+            let pw_dirty_c = Rc::clone(&pw_dirty);
+            let kp_dirty_c = Rc::clone(&kp_dirty);
+            let pop_flag = Rc::clone(&populating);
+            let on_err = Rc::clone(on_error);
+            let (tx, rx) = async_channel::bounded::<(
+                Result<Option<String>, SecretError>,
+                Result<Option<String>, SecretError>,
+            )>(1);
             rt_handle.spawn(async move {
                 let pw = load_secret(profile_id, KIND_PASSWORD).await;
                 let kp = load_secret(profile_id, KIND_KEY_PASSPHRASE).await;
                 let _ = tx.send((pw, kp)).await;
             });
             gtk4::glib::spawn_future_local(async move {
-                if let Ok((pw, kp)) = rx.recv().await {
-                    if let Some(p) = pw {
-                        pw_row_clone.set_text(&p);
+                if let Ok((pw_res, kp_res)) = rx.recv().await {
+                    let mut load_err: Option<SecretError> = None;
+                    pop_flag.set(true);
+                    match pw_res {
+                        Ok(Some(p)) if !pw_dirty_c.get() => pw_row_clone.set_text(&p),
+                        Ok(_) => {}
+                        Err(e) => load_err = Some(e),
                     }
-                    if let Some(k) = kp {
-                        kp_row_clone.set_text(&k);
+                    match kp_res {
+                        Ok(Some(k)) if !kp_dirty_c.get() => kp_row_clone.set_text(&k),
+                        Ok(_) => {}
+                        Err(e) => {
+                            if load_err.is_none() {
+                                load_err = Some(e);
+                            }
+                        }
+                    }
+                    pop_flag.set(false);
+                    if let Some(err) = load_err {
+                        on_err(trf!("keyring-load-failed", error = err.to_string()));
+                    } else {
+                        loaded_flag.set(true);
                     }
                 }
             });
@@ -149,21 +207,42 @@ impl OpenVpnForm {
         let cert_pem = Rc::new(RefCell::new(initial.client_cert_pem.clone()));
         let key_pem = Rc::new(RefCell::new(initial.client_key_pem.clone()));
         let tls_pem = Rc::new(RefCell::new(initial.tls_key_pem.clone()));
+        let initial_has_client_key = initial.has_client_key
+            || initial
+                .client_key_pem
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+        let initial_has_tls_key = initial.has_tls_key
+            || initial
+                .tls_key_pem
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
 
         let certs_group = adw::PreferencesGroup::builder()
             .title(gtk4::glib::markup_escape_text(&tr("certificates-tls")))
             .build();
 
-        let ca_row =
-            create_file_picker_row(window, &tr("ca-certificate"), ca_pem.clone(), on_error);
+        let ca_row = create_file_picker_row(
+            window,
+            &tr("ca-certificate"),
+            ca_pem.clone(),
+            false,
+            on_error,
+        );
         let cert_row = create_file_picker_row(
             window,
             &tr("client-certificate"),
             cert_pem.clone(),
+            false,
             on_error,
         );
-        let key_row =
-            create_file_picker_row(window, &tr("client-private-key"), key_pem.clone(), on_error);
+        let key_row = create_file_picker_row(
+            window,
+            &tr("client-private-key"),
+            key_pem.clone(),
+            initial_has_client_key,
+            on_error,
+        );
 
         let tls_mode_model = gtk4::StringList::new(&[&tr("none"), "tls-auth", "tls-crypt"]);
         let tls_mode_row = adw::ComboRow::builder()
@@ -171,8 +250,13 @@ impl OpenVpnForm {
             .model(&tls_mode_model)
             .selected(initial.tls_key_mode.to_index())
             .build();
-        let tls_key_row =
-            create_file_picker_row(window, &tr("tls-key-file"), tls_pem.clone(), on_error);
+        let tls_key_row = create_file_picker_row(
+            window,
+            &tr("tls-key-file"),
+            tls_pem.clone(),
+            initial_has_tls_key,
+            on_error,
+        );
 
         let dir_model = gtk4::StringList::new(&["0", "1", &tr("unset")]);
         let tls_dir_row = adw::ComboRow::builder()
@@ -307,10 +391,15 @@ impl OpenVpnForm {
             username_row,
             password_row,
             key_pass_row,
+            secrets_loaded,
+            pw_dirty,
+            kp_dirty,
             ca_pem,
             cert_pem,
             key_pem,
             tls_pem,
+            initial_has_client_key,
+            initial_has_tls_key,
             tls_mode_row,
             tls_dir_row,
             ciphers_row,
@@ -333,10 +422,16 @@ impl OpenVpnForm {
         let auth_mode = AuthMode::from_index(self.auth_mode_row.selected());
         let raw_user = self.username_row.text().trim().to_string();
         let username = (!raw_user.is_empty()).then_some(raw_user);
+        let mut secrets = HashMap::new();
 
         let cfg = if self.is_imported {
             let mut updated = existing.cloned().unwrap_or_default();
-            let summary = parse_ovpn_summary(&custom_text);
+            let extracted = extract_ovpn_secrets(&custom_text);
+            let sanitized_raw = extracted.sanitized_raw;
+            for (kind, value) in extracted.secrets {
+                secrets.insert(kind, Some(value));
+            }
+            let summary = parse_ovpn_summary(&sanitized_raw);
             if !summary.remote_host.is_empty() {
                 updated.remote_host = summary.remote_host;
             }
@@ -349,7 +444,12 @@ impl OpenVpnForm {
             updated.sso_skip_initial_auth =
                 auth_mode == AuthMode::WebAuthSaml && self.sso_skip_row.is_active();
             updated.username = username;
-            updated.raw_ovpn = Some(custom_text);
+            updated.client_key_pem = None;
+            updated.tls_key_pem = None;
+            updated.has_client_key = summary.has_key
+                || ovpn_has_keyring_placeholders(&sanitized_raw) && updated.has_client_key;
+            updated.has_tls_key = summary.has_tls_auth_or_crypt;
+            updated.raw_ovpn = Some(sanitized_raw);
             updated
         } else {
             let raw_ciphers = self.ciphers_row.text().trim().to_string();
@@ -359,6 +459,46 @@ impl OpenVpnForm {
                 1 => Some(1),
                 _ => None,
             };
+            let picked_key = self
+                .key_pem
+                .borrow()
+                .clone()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let has_client_key = if auth_mode.needs_client_cert() {
+                if let Some(key) = picked_key {
+                    secrets.insert(KIND_OVPN_CLIENT_KEY.to_string(), Some(key));
+                    true
+                } else {
+                    self.initial_has_client_key
+                }
+            } else {
+                if self.initial_has_client_key {
+                    secrets.insert(KIND_OVPN_CLIENT_KEY.to_string(), None);
+                }
+                false
+            };
+
+            let picked_tls = self
+                .tls_pem
+                .borrow()
+                .clone()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let has_tls_key = if tls_mode != TlsKeyMode::None {
+                if let Some(tls) = picked_tls {
+                    secrets.insert(KIND_OVPN_TLS_KEY.to_string(), Some(tls));
+                    true
+                } else {
+                    self.initial_has_tls_key
+                }
+            } else {
+                if self.initial_has_tls_key {
+                    secrets.insert(KIND_OVPN_TLS_KEY.to_string(), None);
+                }
+                false
+            };
+
             OpenVpnConfig {
                 remote_host: self.host_row.text().trim().to_string(),
                 remote_port: self.port_row.value() as u16,
@@ -371,9 +511,11 @@ impl OpenVpnForm {
                 username,
                 ca_cert_pem: self.ca_pem.borrow().clone(),
                 client_cert_pem: self.cert_pem.borrow().clone(),
-                client_key_pem: self.key_pem.borrow().clone(),
+                client_key_pem: None,
+                has_client_key,
                 tls_key_mode: tls_mode,
-                tls_key_pem: self.tls_pem.borrow().clone(),
+                tls_key_pem: None,
+                has_tls_key,
                 tls_key_direction: tls_dir,
                 data_ciphers: (!raw_ciphers.is_empty()).then_some(raw_ciphers),
                 custom_directives: custom_text,
@@ -381,14 +523,18 @@ impl OpenVpnForm {
             }
         };
 
-        let mut secrets = HashMap::new();
-        let pw = self.password_row.text().to_string();
-        let kp = self.key_pass_row.text().to_string();
-        secrets.insert(KIND_PASSWORD.to_string(), (!pw.is_empty()).then_some(pw));
-        secrets.insert(
-            KIND_KEY_PASSPHRASE.to_string(),
-            (!kp.is_empty()).then_some(kp),
-        );
+        let loaded = self.secrets_loaded.get();
+        if loaded || self.pw_dirty.get() {
+            let pw = self.password_row.text().to_string();
+            secrets.insert(KIND_PASSWORD.to_string(), (!pw.is_empty()).then_some(pw));
+        }
+        if loaded || self.kp_dirty.get() {
+            let kp = self.key_pass_row.text().to_string();
+            secrets.insert(
+                KIND_KEY_PASSPHRASE.to_string(),
+                (!kp.is_empty()).then_some(kp),
+            );
+        }
         (cfg, secrets)
     }
 }
@@ -397,10 +543,12 @@ fn create_file_picker_row(
     window: &gtk4::ApplicationWindow,
     title: &str,
     target: Rc<RefCell<Option<String>>>,
+    stored_in_keyring: bool,
     on_error: &Rc<dyn Fn(String)>,
 ) -> adw::ActionRow {
     let subtitle = match target.borrow().as_ref() {
         Some(pem) if !pem.trim().is_empty() => trf!("file-loaded", bytes = pem.len()),
+        _ if stored_in_keyring => tr("stored-in-keyring"),
         _ => tr("file-not-selected"),
     };
 

@@ -35,6 +35,7 @@ ksni = "0.3"
 oo7 = { version = "0.4", default-features = false, features = ["tokio", "native_crypto"] }
 x11rb = "0.13"
 fluent-bundle = "0.16"
+zeroize = { version = "1.9", features = ["derive"] }
 
 [profile.release]
 opt-level = "s"

@@ -3,11 +3,13 @@ use crate::protocol::VpnProtocol;
 use crate::wireguard::WireGuardConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use zeroize::Zeroize;
 
 pub const DBUS_BUS_NAME: &str = "io.github.catvpn.Helper";
 pub const DBUS_OBJECT_PATH: &str = "/io/github/catvpn/Helper";
 pub const DBUS_INTERFACE: &str = "io.github.catvpn.Helper";
 pub const POLKIT_ACTION_ID: &str = "io.github.catvpn.manage";
+pub const POLKIT_ENGINE_ACTION_ID: &str = "io.github.catvpn.manage-engines";
 pub const CONNECT_REQUEST_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -121,6 +123,17 @@ impl ConnectRequest {
             payload,
             secrets: HashMap::new(),
             policy: profile.policy.clone(),
+        }
+    }
+}
+
+impl Drop for ConnectRequest {
+    fn drop(&mut self) {
+        for val in self.secrets.values_mut() {
+            val.zeroize();
+        }
+        if let ConnectPayload::OpenVpn { raw_ovpn, .. } = &mut self.payload {
+            raw_ovpn.zeroize();
         }
     }
 }

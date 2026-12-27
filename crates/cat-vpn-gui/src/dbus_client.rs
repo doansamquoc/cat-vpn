@@ -6,6 +6,7 @@ use cat_vpn_core::{
 use futures_util_stream::StreamExtCompat;
 use tracing::{error, warn};
 use zbus::Connection;
+use zeroize::Zeroize;
 
 #[derive(Debug, Clone)]
 pub enum HelperEvent {
@@ -177,7 +178,7 @@ pub async fn run_dbus_bridge(
                         let proxy_c = proxy.clone();
                         let tx_c = evt_tx.clone();
                         tokio::spawn(async move {
-                            let json = match serde_json::to_string(&*req) {
+                            let mut json = match serde_json::to_string(&*req) {
                                 Ok(j) => j,
                                 Err(e) => {
                                     let _ = tx_c
@@ -186,7 +187,10 @@ pub async fn run_dbus_bridge(
                                     return;
                                 }
                             };
-                            if let Err(e) = proxy_c.connect_session(&json).await {
+                            drop(req);
+                            let res = proxy_c.connect_session(&json).await;
+                            json.zeroize();
+                            if let Err(e) = res {
                                 error!("Helper ConnectSession failed: {e}");
                                 let _ = tx_c
                                     .send(HelperEvent::HelperError(trf!("connect-failed", error = e.to_string())))
@@ -218,11 +222,15 @@ pub async fn run_dbus_bridge(
                             }
                         });
                     }
-                    Ok(HelperCommand::SubmitAuth { session_id, request_id, username, secret }) => {
+                    Ok(HelperCommand::SubmitAuth { session_id, request_id, username, mut secret }) => {
                         let proxy_c = proxy.clone();
                         let tx_c = evt_tx.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = proxy_c.submit_auth_session(session_id, &request_id, &username, &secret).await {
+                            let res = proxy_c
+                                .submit_auth_session(session_id, &request_id, &username, &secret)
+                                .await;
+                            secret.zeroize();
+                            if let Err(e) = res {
                                 warn!("Helper SubmitAuth failed: {e}");
                                 let _ = tx_c
                                     .send(HelperEvent::HelperError(trf!("auth-submission-failed", error = e.to_string())))

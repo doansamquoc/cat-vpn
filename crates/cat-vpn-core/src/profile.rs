@@ -60,12 +60,16 @@ pub struct OpenVpnConfig {
     pub ca_cert_pem: Option<String>,
     #[serde(default)]
     pub client_cert_pem: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_key_pem: Option<String>,
     #[serde(default)]
-    pub tls_key_mode: TlsKeyMode,
+    pub has_client_key: bool,
     #[serde(default)]
+    pub tls_key_mode: TlsKeyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_key_pem: Option<String>,
+    #[serde(default)]
+    pub has_tls_key: bool,
     #[serde(default)]
     pub tls_key_direction: Option<u8>,
     #[serde(default)]
@@ -90,8 +94,10 @@ impl Default for OpenVpnConfig {
             ca_cert_pem: None,
             client_cert_pem: None,
             client_key_pem: None,
+            has_client_key: false,
             tls_key_mode: TlsKeyMode::None,
             tls_key_pem: None,
+            has_tls_key: false,
             tls_key_direction: Some(1),
             data_ciphers: None,
             custom_directives: String::new(),
@@ -375,12 +381,13 @@ pub fn validate_profile(profile: &VpnProfile) -> Result<(), ValidationError> {
                     .unwrap_or("")
                     .trim()
                     .is_empty()
-                    || cfg
-                        .client_key_pem
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .is_empty())
+                    || (!cfg.has_client_key
+                        && cfg
+                            .client_key_pem
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()))
             {
                 return Err(ValidationError::MissingClientCertOrKey);
             }

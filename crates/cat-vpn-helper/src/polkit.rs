@@ -4,7 +4,18 @@ use zbus::zvariant::Value;
 use zbus::Connection;
 
 /// Verifies that the D-Bus caller is authorized for `io.github.catvpn.manage` via PolicyKit.
-pub async fn check_caller_authorized(conn: &Connection, sender: &str) -> zbus::fdo::Result<()> {
+pub async fn check_caller_authorized(conn: &Connection, sender: &str) -> zbus::fdo::Result<u32> {
+    check_caller_authorized_for(conn, sender, POLKIT_ACTION_ID, true).await
+}
+
+/// Verifies that the D-Bus caller is authorized for a specific PolicyKit `action_id`,
+/// optionally allowing interactive authentication dialogs.
+pub async fn check_caller_authorized_for(
+    conn: &Connection,
+    sender: &str,
+    action_id: &str,
+    allow_interaction: bool,
+) -> zbus::fdo::Result<u32> {
     let dbus_proxy = zbus::fdo::DBusProxy::new(conn).await?;
     let bus_name: zbus::names::BusName<'_> = sender
         .try_into()
@@ -20,7 +31,7 @@ pub async fn check_caller_authorized(conn: &Connection, sender: &str) -> zbus::f
         )
         .await?;
     if uid == 0 {
-        return Ok(());
+        return Ok(uid);
     }
 
     let start_time = read_proc_start_time(pid).unwrap_or(0);
@@ -40,17 +51,18 @@ pub async fn check_caller_authorized(conn: &Connection, sender: &str) -> zbus::f
     .await
     .map_err(|e| zbus::fdo::Error::Failed(format!("Polkit proxy error: {e}")))?;
 
+    let flags = u32::from(allow_interaction);
     let (is_authorized, _is_challenge, _out_details): (bool, bool, HashMap<String, String>) =
         polkit_proxy
             .call(
                 "CheckAuthorization",
-                &(subject, POLKIT_ACTION_ID, details, 1_u32, ""),
+                &(subject, action_id, details, flags, ""),
             )
             .await
             .map_err(|e| zbus::fdo::Error::AccessDenied(format!("Polkit check failed: {e}")))?;
 
     if is_authorized {
-        Ok(())
+        Ok(uid)
     } else {
         Err(zbus::fdo::Error::AccessDenied(
             "Not authorized to manage Cat VPN connections".to_string(),

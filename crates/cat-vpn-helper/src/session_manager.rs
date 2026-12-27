@@ -9,11 +9,13 @@ use cat_vpn_core::{
 };
 use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
+use zeroize::Zeroize;
 
 const MAX_LOG_LINES: usize = 500;
 const STATE_FILE_NAME: &str = "active-session.json";
@@ -22,8 +24,8 @@ const MAX_BACKOFF_SECS: u64 = 30;
 pub trait SessionEventSink: Send + Sync {
     fn on_status_changed(&self, snapshot: StatusSnapshot);
     fn on_sessions_changed(&self, snapshots: Vec<StatusSnapshot>);
-    fn on_web_auth_required(&self, session_id: u64, url: String);
-    fn on_auth_prompt_required(&self, prompt: AuthPromptRequest);
+    fn on_web_auth_required(&self, session_id: u64, url: String, target_sender: Option<String>);
+    fn on_auth_prompt_required(&self, prompt: AuthPromptRequest, target_sender: Option<String>);
     fn on_log(&self, entry: LogEntry);
 }
 
@@ -31,6 +33,7 @@ struct ActiveSessionMeta {
     session_id: u64,
     protocol: VpnProtocol,
     request: ConnectRequest,
+    owner_sender: Option<String>,
     reconnect_cancel_tx: Option<oneshot::Sender<()>>,
     reconnect_wake: Arc<Notify>,
     waiting_reconnect: bool,
@@ -51,6 +54,7 @@ pub struct SessionManager {
     pending_auth: Arc<Mutex<HashMap<String, u64>>>,
     next_session_id: Arc<AtomicU64>,
     last_activity_epoch: Arc<AtomicU64>,
+    last_authorized_sender: Mutex<Option<String>>,
     sink: Arc<Mutex<Option<Arc<dyn SessionEventSink>>>>,
     state_path: PathBuf,
     backoff_base_ms: u64,
@@ -61,9 +65,9 @@ impl SessionManager {
         registry: Arc<BackendRegistry>,
         dns: Arc<DnsManager>,
         last_activity_epoch: Arc<AtomicU64>,
-    ) -> Arc<Self> {
-        let state_path = ensure_run_dir().join(STATE_FILE_NAME);
-        Arc::new(Self {
+    ) -> io::Result<Arc<Self>> {
+        let state_path = ensure_run_dir()?.join(STATE_FILE_NAME);
+        Ok(Arc::new(Self {
             registry,
             dns,
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
@@ -72,10 +76,11 @@ impl SessionManager {
             pending_auth: Arc::new(Mutex::new(HashMap::new())),
             next_session_id: Arc::new(AtomicU64::new(0)),
             last_activity_epoch,
+            last_authorized_sender: Mutex::new(None),
             sink: Arc::new(Mutex::new(None)),
             state_path,
             backoff_base_ms: 2_000,
-        })
+        }))
     }
 
     #[cfg(test)]
@@ -94,6 +99,7 @@ impl SessionManager {
             pending_auth: Arc::new(Mutex::new(HashMap::new())),
             next_session_id: Arc::new(AtomicU64::new(0)),
             last_activity_epoch: Arc::new(AtomicU64::new(now_epoch())),
+            last_authorized_sender: Mutex::new(None),
             sink: Arc::new(Mutex::new(None)),
             state_path,
             backoff_base_ms,
@@ -102,6 +108,10 @@ impl SessionManager {
 
     pub async fn set_event_sink(&self, sink: Arc<dyn SessionEventSink>) {
         *self.sink.lock().await = Some(sink);
+    }
+
+    pub async fn set_active_client_sender(&self, sender: String) {
+        *self.last_authorized_sender.lock().await = Some(sender);
     }
 
     pub async fn get_status(&self) -> StatusSnapshot {
@@ -126,7 +136,19 @@ impl SessionManager {
         self.logs.lock().await.iter().cloned().collect()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn connect(self: &Arc<Self>, request: ConnectRequest) -> Result<(), BackendError> {
+        self.connect_for_sender(request, None).await
+    }
+
+    pub async fn connect_for_sender(
+        self: &Arc<Self>,
+        request: ConnectRequest,
+        owner_sender: Option<String>,
+    ) -> Result<(), BackendError> {
+        if let Some(ref sender) = owner_sender {
+            *self.last_authorized_sender.lock().await = Some(sender.clone());
+        }
         let _op = self.op_lock.lock().await;
         let duplicate_ids: Vec<u64> = self
             .sessions
@@ -174,7 +196,8 @@ impl SessionManager {
             }
         }
         let session_id = self.next_session_id.fetch_add(1, Ordering::SeqCst) + 1;
-        self.start_attempt_locked(session_id, request, 0).await
+        self.start_attempt_locked(session_id, request, owner_sender, 0)
+            .await
     }
 
     pub async fn disconnect(&self) -> Result<(), BackendError> {
@@ -408,6 +431,7 @@ impl SessionManager {
         self: &'a Arc<Self>,
         session_id: u64,
         request: ConnectRequest,
+        owner_sender: Option<String>,
         reconnect_attempt: u32,
     ) -> crate::backend::BoxFuture<'a, Result<(), BackendError>> {
         Box::pin(async move {
@@ -416,6 +440,8 @@ impl SessionManager {
                 .get(request.protocol)
                 .ok_or(BackendError::UnsupportedProtocol(request.protocol))?;
 
+            let keep_secrets_for_reconnect =
+                request.policy.auto_reconnect || request.policy.reconnect_on_resume;
             let wake = Arc::new(Notify::new());
             let status = StatusSnapshot {
                 state: if reconnect_attempt > 0 {
@@ -440,6 +466,13 @@ impl SessionManager {
             };
             {
                 let mut map = self.sessions.lock().await;
+                let mut stored_request = request.clone();
+                if !keep_secrets_for_reconnect {
+                    for val in stored_request.secrets.values_mut() {
+                        val.zeroize();
+                    }
+                    stored_request.secrets.clear();
+                }
                 map.insert(
                     session_id,
                     SessionEntry {
@@ -447,7 +480,8 @@ impl SessionManager {
                         meta: Some(ActiveSessionMeta {
                             session_id,
                             protocol: request.protocol,
-                            request: request.clone(),
+                            request: stored_request,
+                            owner_sender,
                             reconnect_cancel_tx: None,
                             reconnect_wake: Arc::clone(&wake),
                             waiting_reconnect: false,
@@ -551,15 +585,25 @@ impl SessionManager {
                     self.emit_current().await;
                 }
                 BackendEvent::WebAuthRequired { url } => {
-                    {
+                    let target_sender = {
                         let mut map = self.sessions.lock().await;
                         if let Some(entry) = map.get_mut(&session_id) {
                             entry.status.auth_url = Some(url.clone());
+                            entry
+                                .meta
+                                .as_ref()
+                                .and_then(|meta| meta.owner_sender.clone())
+                        } else {
+                            None
                         }
-                    }
+                    };
+                    let target_sender = match target_sender {
+                        Some(s) => Some(s),
+                        None => self.last_authorized_sender.lock().await.clone(),
+                    };
                     self.emit_current().await;
                     if let Some(sink) = self.sink.lock().await.clone() {
-                        sink.on_web_auth_required(session_id, url);
+                        sink.on_web_auth_required(session_id, url, target_sender);
                     }
                 }
                 BackendEvent::AuthPromptRequired(mut req) => {
@@ -568,8 +612,18 @@ impl SessionManager {
                         .lock()
                         .await
                         .insert(req.request_id.clone(), session_id);
+                    let target_sender = {
+                        let map = self.sessions.lock().await;
+                        map.get(&session_id)
+                            .and_then(|entry| entry.meta.as_ref())
+                            .and_then(|meta| meta.owner_sender.clone())
+                    };
+                    let target_sender = match target_sender {
+                        Some(s) => Some(s),
+                        None => self.last_authorized_sender.lock().await.clone(),
+                    };
                     if let Some(sink) = self.sink.lock().await.clone() {
-                        sink.on_auth_prompt_required(req);
+                        sink.on_auth_prompt_required(req, target_sender);
                     }
                 }
                 BackendEvent::StatsUpdated {
@@ -675,7 +729,8 @@ impl SessionManager {
                         meta.waiting_reconnect = true;
                         let wake = Arc::clone(&meta.reconnect_wake);
                         let req = meta.request.clone();
-                        Some((attempt, req, cancel_rx, wake))
+                        let owner_sender = meta.owner_sender.clone();
+                        Some((attempt, req, owner_sender, cancel_rx, wake))
                     } else {
                         entry.meta = None;
                         entry.status.state = ConnectionState::Error;
@@ -687,7 +742,7 @@ impl SessionManager {
                     }
                 };
 
-                let Some((attempt, req, cancel_rx, wake)) = next_plan else {
+                let Some((attempt, req, owner_sender, cancel_rx, wake)) = next_plan else {
                     self.emit_current().await;
                     return;
                 };
@@ -745,7 +800,9 @@ impl SessionManager {
                     }
                 };
                 if still_same {
-                    let _ = self.start_attempt_locked(session_id, req, attempt).await;
+                    let _ = self
+                        .start_attempt_locked(session_id, req, owner_sender, attempt)
+                        .await;
                 }
             }
         }
@@ -983,8 +1040,19 @@ mod tests {
                 guard.push(snapshots);
             }
         }
-        fn on_web_auth_required(&self, _session_id: u64, _url: String) {}
-        fn on_auth_prompt_required(&self, _prompt: AuthPromptRequest) {}
+        fn on_web_auth_required(
+            &self,
+            _session_id: u64,
+            _url: String,
+            _target_sender: Option<String>,
+        ) {
+        }
+        fn on_auth_prompt_required(
+            &self,
+            _prompt: AuthPromptRequest,
+            _target_sender: Option<String>,
+        ) {
+        }
         fn on_log(&self, _entry: LogEntry) {}
     }
 
@@ -1315,6 +1383,33 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(mock.starts.load(Ordering::SeqCst), 2);
         assert_eq!(mgr.get_status().await.state, ConnectionState::Error);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn clears_stored_secrets_when_reconnect_policies_are_disabled() {
+        let dir = temp_state_dir("clear_secrets");
+        let mock = MockBackend::new(VpnProtocol::OpenVpn);
+        let mut reg = BackendRegistry::new();
+        reg.register(Arc::clone(&mock) as Arc<dyn DynVpnBackend>);
+        let mgr = SessionManager::new_for_test(
+            Arc::new(reg),
+            Arc::new(DnsManager::new_with_dir(dir.clone())),
+            dir.join("state.json"),
+            20,
+        );
+
+        let mut req = make_req(VpnProtocol::OpenVpn, false);
+        req.policy.reconnect_on_resume = false;
+        req.secrets
+            .insert("password".into(), "super-secret-password".into());
+
+        mgr.connect(req).await.unwrap();
+        let sessions = mgr.sessions.lock().await;
+        let entry = sessions.values().next().unwrap();
+        assert!(entry.meta.as_ref().unwrap().request.secrets.is_empty());
+        drop(sessions);
+
         let _ = fs::remove_dir_all(dir);
     }
 }

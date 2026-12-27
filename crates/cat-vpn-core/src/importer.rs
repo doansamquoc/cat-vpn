@@ -1,4 +1,6 @@
-use crate::ovpn::{import_ovpn_file, sanitize_for_helper, OvpnError};
+use crate::ovpn::{
+    extract_profile_openvpn_secrets, import_ovpn_file, sanitize_for_helper, OvpnError,
+};
 use crate::profile::{ProtocolConfig, VpnProfile};
 use crate::wireguard::{parse_wg_conf, WireGuardError};
 use std::collections::HashMap;
@@ -6,6 +8,11 @@ use std::fs;
 use std::path::Path;
 use thiserror::Error;
 
+pub const SECRET_KEY_OVPN_PASSWORD: &str = "password";
+pub const SECRET_KEY_OVPN_KEY_PASSPHRASE: &str = "key_passphrase";
+pub const SECRET_KEY_OVPN_CLIENT_KEY: &str = "ovpn_client_key";
+pub const SECRET_KEY_OVPN_TLS_KEY: &str = "ovpn_tls_key";
+pub const SECRET_KEY_OVPN_EXTRA_SECRETS: &str = "ovpn_extra_secrets";
 pub const SECRET_KEY_WG_PRIVATE: &str = "wg_private_key";
 pub const SECRET_KEY_WG_PRESHARED: &str = "wg_preshared_key";
 
@@ -68,8 +75,14 @@ pub fn import_profile_file(path: &Path) -> Result<ImportedProfile, ImportError> 
 }
 
 fn import_openvpn(path: &Path) -> Result<ImportedProfile, ImportError> {
-    let (profile, inlined) = import_ovpn_file(path)?;
-    let sanitized = sanitize_for_helper(&inlined);
+    let (mut profile, inlined) = import_ovpn_file(path)?;
+    let secrets = extract_profile_openvpn_secrets(&mut profile);
+    let sanitized = sanitize_for_helper(
+        profile
+            .openvpn()
+            .and_then(|o| o.raw_ovpn.as_deref())
+            .unwrap_or(&inlined),
+    );
     let warnings = if sanitized.stripped_directives.is_empty() {
         Vec::new()
     } else {
@@ -80,7 +93,7 @@ fn import_openvpn(path: &Path) -> Result<ImportedProfile, ImportError> {
     };
     Ok(ImportedProfile {
         profile,
-        secrets: HashMap::new(),
+        secrets,
         warnings,
     })
 }
@@ -189,6 +202,43 @@ mod tests {
         assert_eq!(imported.profile.protocol, VpnProtocol::OpenVpn);
         assert_eq!(imported.profile.name, "corp");
         assert!(imported.secrets.is_empty());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extracts_openvpn_private_and_tls_keys_into_secrets_on_import() {
+        let dir = temp_dir("ovpn_secrets");
+        let path = dir.join("mtls.ovpn");
+        fs::write(
+            &path,
+            "client\ndev tun\nremote vpn.corp.local 1194\n<ca>\nCA\n</ca>\n<cert>\nCERT\n</cert>\n<key>\nSECRET-PRIVATE-KEY\n</key>\n<tls-crypt>\nSECRET-TLS-KEY\n</tls-crypt>\n",
+        )
+        .unwrap();
+
+        let imported = import_profile_file(&path).unwrap();
+        let ovpn = imported.profile.openvpn().unwrap();
+        let raw = ovpn.raw_ovpn.as_deref().unwrap();
+        assert!(!raw.contains("SECRET-PRIVATE-KEY"));
+        assert!(!raw.contains("SECRET-TLS-KEY"));
+        assert!(raw.contains("# [cat-vpn:keyring:key]"));
+        assert!(raw.contains("# [cat-vpn:keyring:tls-crypt]"));
+        assert!(ovpn.has_client_key);
+        assert!(ovpn.has_tls_key);
+        assert_eq!(
+            imported
+                .secrets
+                .get(SECRET_KEY_OVPN_CLIENT_KEY)
+                .map(String::as_str),
+            Some("SECRET-PRIVATE-KEY")
+        );
+        assert_eq!(
+            imported
+                .secrets
+                .get(SECRET_KEY_OVPN_TLS_KEY)
+                .map(String::as_str),
+            Some("SECRET-TLS-KEY")
+        );
 
         let _ = fs::remove_dir_all(dir);
     }

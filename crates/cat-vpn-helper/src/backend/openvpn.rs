@@ -8,8 +8,9 @@ use crate::dns_manager::{ensure_run_dir, write_private_file, DnsManager};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use cat_vpn_core::{
-    sanitize_for_helper, validate_auth_url, AuthPromptKind, AuthPromptRequest, ConnectPayload,
-    ConnectRequest, ConnectionState, LogEntry, VpnProtocol,
+    reinject_ovpn_secrets, sanitize_for_helper, validate_auth_url, AuthPromptKind,
+    AuthPromptRequest, ConnectPayload, ConnectRequest, ConnectionState, LogEntry, VpnProtocol,
+    SECRET_KEY_OVPN_KEY_PASSPHRASE, SECRET_KEY_OVPN_PASSWORD,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -23,6 +24,7 @@ use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 const DNS_HOOK_PATH: &str = "/usr/lib/cat-vpn/cat-vpn-dns-hook.sh";
 const AWS_SAML_CALLBACK_ADDR: &str = "127.0.0.1:35001";
@@ -35,6 +37,29 @@ struct OpenVpnStartParams {
     saved_username: Option<String>,
     saved_password: Option<String>,
     saved_key_passphrase: Option<String>,
+}
+
+impl Drop for OpenVpnStartParams {
+    fn drop(&mut self) {
+        if let Some(ref mut pw) = self.saved_password {
+            pw.zeroize();
+        }
+        if let Some(ref mut kp) = self.saved_key_passphrase {
+            kp.zeroize();
+        }
+    }
+}
+
+struct SessionFilesGuard {
+    config_path: PathBuf,
+    mgmt_sock_path: PathBuf,
+}
+
+impl Drop for SessionFilesGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.config_path);
+        let _ = fs::remove_file(&self.mgmt_sock_path);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -85,12 +110,16 @@ impl DynVpnBackend for OpenVpnBackend {
         _dns: Arc<DnsManager>,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
-            let (raw_ovpn, sso_skip_initial_auth, saved_username) = match request.payload {
+            let (raw_ovpn, sso_skip_initial_auth, saved_username) = match &request.payload {
                 ConnectPayload::OpenVpn {
                     raw_ovpn,
                     sso_skip_initial_auth,
                     saved_username,
-                } => (raw_ovpn, sso_skip_initial_auth, saved_username),
+                } => (
+                    raw_ovpn.clone(),
+                    *sso_skip_initial_auth,
+                    saved_username.clone(),
+                ),
                 _ => {
                     return Err(BackendError::UnsupportedProtocol(request.protocol));
                 }
@@ -102,30 +131,39 @@ impl DynVpnBackend for OpenVpnBackend {
                     "Configuration is empty after sanitization".into(),
                 ));
             }
+            let mut config_text = reinject_ovpn_secrets(&sanitized, &request.secrets)
+                .map_err(|e| BackendError::FatalConfig(e.to_string()))?;
 
             let params = OpenVpnStartParams {
-                profile_id: request.profile_id,
-                profile_name: request.profile_name,
+                profile_id: request.profile_id.clone(),
+                profile_name: request.profile_name.clone(),
                 sso_skip_initial_auth,
                 saved_username: saved_username.filter(|s| !s.trim().is_empty()),
                 saved_password: request
                     .secrets
-                    .get("password")
+                    .get(SECRET_KEY_OVPN_PASSWORD)
                     .cloned()
                     .filter(|s| !s.is_empty()),
                 saved_key_passphrase: request
                     .secrets
-                    .get("key_passphrase")
+                    .get(SECRET_KEY_OVPN_KEY_PASSPHRASE)
                     .cloned()
                     .filter(|s| !s.is_empty()),
             };
 
-            let run_dir = ensure_run_dir();
+            let run_dir = ensure_run_dir()?;
             let session_uuid = Uuid::new_v4();
             let config_path = run_dir.join(format!("session-{session_uuid}.ovpn"));
             let mgmt_sock_path = run_dir.join(format!("mgmt-{session_uuid}.sock"));
 
-            write_private_file(&config_path, &sanitized.content)?;
+            let write_res = write_private_file(&config_path, &config_text);
+            config_text.zeroize();
+            write_res?;
+
+            let files_guard = SessionFilesGuard {
+                config_path: config_path.clone(),
+                mgmt_sock_path: mgmt_sock_path.clone(),
+            };
 
             let (cancel_tx, cancel_rx) = oneshot::channel();
             let (mgmt_cmd_tx, mgmt_cmd_rx) = mpsc::unbounded_channel();
@@ -158,6 +196,7 @@ impl DynVpnBackend for OpenVpnBackend {
             }
 
             let task_handle = tokio::spawn(async move {
+                let _files_guard = files_guard;
                 tracing::info!(
                     session_id,
                     profile_id = %params.profile_id,
@@ -177,8 +216,7 @@ impl DynVpnBackend for OpenVpnBackend {
                 )
                 .await;
 
-                let _ = fs::remove_file(&config_path);
-                let _ = fs::remove_file(&mgmt_sock_path);
+                drop(_files_guard);
 
                 // Only clear this session's slot; other profiles keep running.
                 {
@@ -216,25 +254,29 @@ impl DynVpnBackend for OpenVpnBackend {
         session_id: u64,
         request_id: String,
         username: String,
-        secret: String,
+        mut secret: String,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
             let guard = self.active.lock().await;
-            let session = guard.get(&session_id).ok_or_else(|| {
-                BackendError::Management(
+            let Some(session) = guard.get(&session_id) else {
+                secret.zeroize();
+                return Err(BackendError::Management(
                     "No active VPN connection waiting for authentication".into(),
-                )
-            })?;
+                ));
+            };
 
             let prompt = {
                 let mut map = session.pending_prompts.lock().await;
                 map.remove(&request_id)
-            }
-            .ok_or_else(|| {
-                BackendError::Management(format!("Unknown or expired auth request '{request_id}'"))
-            })?;
+            };
+            let Some(prompt) = prompt else {
+                secret.zeroize();
+                return Err(BackendError::Management(format!(
+                    "Unknown or expired auth request '{request_id}'"
+                )));
+            };
 
-            match prompt {
+            let send_res: Result<(), BackendError> = match prompt {
                 PendingPrompt::UserPass { kind } => {
                     let u_cmd = format!(
                         "username {} {}",
@@ -249,26 +291,28 @@ impl DynVpnBackend for OpenVpnBackend {
                     session
                         .mgmt_cmd_tx
                         .send(u_cmd)
-                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
-                    session
-                        .mgmt_cmd_tx
-                        .send(p_cmd)
-                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))
+                        .and_then(|()| {
+                            session.mgmt_cmd_tx.send(p_cmd).map_err(|_| {
+                                BackendError::Management("Management writer closed".into())
+                            })
+                        })
                 }
                 PendingPrompt::PrivateKeyPassphrase => {
                     let p_cmd = format!("password \"Private Key\" {}", format_mgmt_arg(&secret));
                     session
                         .mgmt_cmd_tx
                         .send(p_cmd)
-                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))
                 }
                 PendingPrompt::CrText => {
-                    let encoded = B64.encode(secret.as_bytes());
+                    let mut encoded = B64.encode(secret.as_bytes());
                     let cmd = format!("cr-response {encoded}");
+                    encoded.zeroize();
                     session
                         .mgmt_cmd_tx
                         .send(cmd)
-                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))
                 }
                 PendingPrompt::Crv1Otp {
                     state_id,
@@ -279,21 +323,24 @@ impl DynVpnBackend for OpenVpnBackend {
                     } else {
                         username
                     };
-                    let cr_password = format!("CRV1::{state_id}::{secret}");
+                    let mut cr_password = format!("CRV1::{state_id}::{secret}");
                     let u_cmd = format!("username \"Auth\" {}", format_mgmt_arg(&final_user));
                     let p_cmd = format!("password \"Auth\" {}", format_mgmt_arg(&cr_password));
+                    cr_password.zeroize();
                     session
                         .mgmt_cmd_tx
                         .send(u_cmd)
-                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
-                    session
-                        .mgmt_cmd_tx
-                        .send(p_cmd)
-                        .map_err(|_| BackendError::Management("Management writer closed".into()))?;
+                        .map_err(|_| BackendError::Management("Management writer closed".into()))
+                        .and_then(|()| {
+                            session.mgmt_cmd_tx.send(p_cmd).map_err(|_| {
+                                BackendError::Management("Management writer closed".into())
+                            })
+                        })
                 }
-            }
+            };
 
-            Ok(())
+            secret.zeroize();
+            send_res
         })
     }
 
@@ -340,14 +387,15 @@ impl DynVpnBackend for OpenVpnBackend {
             if let Some(p) = pid {
                 kill_orphan_openvpn_pid(p).await;
             }
-            let run_dir = ensure_run_dir();
-            if let Ok(entries) = fs::read_dir(&run_dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if (name.starts_with("session-") && name.ends_with(".ovpn"))
-                        || (name.starts_with("mgmt-") && name.ends_with(".sock"))
-                    {
-                        let _ = fs::remove_file(entry.path());
+            if let Ok(run_dir) = ensure_run_dir() {
+                if let Ok(entries) = fs::read_dir(&run_dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if (name.starts_with("session-") && name.ends_with(".ovpn"))
+                            || (name.starts_with("mgmt-") && name.ends_with(".sock"))
+                        {
+                            let _ = fs::remove_file(entry.path());
+                        }
                     }
                 }
             }
@@ -467,7 +515,9 @@ where
                     if !line.ends_with('\n') {
                         line.push('\n');
                     }
-                    if writer.write_all(line.as_bytes()).await.is_err() {
+                    let write_err = writer.write_all(line.as_bytes()).await.is_err();
+                    line.zeroize();
+                    if write_err {
                         break;
                     }
                 }
@@ -693,8 +743,9 @@ where
                                             if !key_failed_once && !tried_saved_keypass {
                                                 if let Some(ref kp) = params.saved_key_passphrase {
                                                     tried_saved_keypass = true;
-                                                    let cmd = format!("password \"Private Key\" {}\n", format_mgmt_arg(kp));
+                                                    let mut cmd = format!("password \"Private Key\" {}\n", format_mgmt_arg(kp));
                                                     let _ = writer.write_all(cmd.as_bytes()).await;
+                                                    cmd.zeroize();
                                                     continue;
                                                 }
                                             }
@@ -716,7 +767,7 @@ where
                                                 failed_previous: key_failed_once,
                                             }));
                                         } else if let Some((ref u, ref p)) = phase_override_creds {
-                                            let cmd = format!(
+                                            let mut cmd = format!(
                                                 "username {} {}\npassword {} {}\n",
                                                 format_mgmt_arg(&kind),
                                                 format_mgmt_arg(u),
@@ -724,6 +775,7 @@ where
                                                 format_mgmt_arg(p)
                                             );
                                             let _ = writer.write_all(cmd.as_bytes()).await;
+                                            cmd.zeroize();
                                         } else if is_aws_saml && !auth_failed_once {
                                             let cmd = format!(
                                                 "username {} \"N/A\"\npassword {} \"ACS::35001\"\n",
@@ -736,7 +788,7 @@ where
                                                 if let (Some(u), Some(p)) = (&params.saved_username, &params.saved_password) {
                                                     if !u.trim().is_empty() && !p.is_empty() {
                                                         tried_saved_userpass = true;
-                                                        let cmd = format!(
+                                                        let mut cmd = format!(
                                                             "username {} {}\npassword {} {}\n",
                                                             format_mgmt_arg(&kind),
                                                             format_mgmt_arg(u),
@@ -744,6 +796,7 @@ where
                                                             format_mgmt_arg(p)
                                                         );
                                                         let _ = writer.write_all(cmd.as_bytes()).await;
+                                                        cmd.zeroize();
                                                         continue;
                                                     }
                                                 }

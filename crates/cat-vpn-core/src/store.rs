@@ -1,9 +1,10 @@
+use crate::fs_util::{ensure_private_dir, write_private_file};
 use crate::ovpn::parse_ovpn_summary;
 use crate::profile::{now_epoch_secs, AppSettings, ProfileSource, ProtocolConfig, VpnProfile};
 use crate::protocol::AuthMode;
 use crate::wireguard::generate_wg_conf;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -199,26 +200,6 @@ impl ProfileStore {
     }
 }
 
-fn ensure_private_dir(path: &Path) -> Result<(), StoreError> {
-    fs::create_dir_all(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-fn write_private_file(path: &Path, content: &str) -> Result<(), StoreError> {
-    fs::write(path, content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +367,53 @@ mod tests {
 
         let listed = store.list_profiles().unwrap();
         assert_eq!(listed.len(), 2);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saved_migrated_openvpn_profile_has_no_plaintext_private_or_tls_keys_on_disk() {
+        let (store, root) = temp_store();
+        let mut profile = VpnProfile::new_manual(
+            "Corp mTLS".into(),
+            OpenVpnConfig {
+                remote_host: "vpn.corp.local".into(),
+                auth_mode: AuthMode::Certificate,
+                ca_cert_pem: Some("CA-PEM".into()),
+                client_cert_pem: Some("CERT-PEM".into()),
+                client_key_pem: Some("SUPER-SECRET-PRIVATE-KEY".into()),
+                tls_key_mode: crate::protocol::TlsKeyMode::TlsCrypt,
+                tls_key_pem: Some("SUPER-SECRET-TLS-KEY".into()),
+                ..Default::default()
+            },
+        );
+
+        let extracted = crate::ovpn::extract_profile_openvpn_secrets(&mut profile);
+        assert_eq!(
+            extracted
+                .get(crate::SECRET_KEY_OVPN_CLIENT_KEY)
+                .map(String::as_str),
+            Some("SUPER-SECRET-PRIVATE-KEY")
+        );
+        assert_eq!(
+            extracted
+                .get(crate::SECRET_KEY_OVPN_TLS_KEY)
+                .map(String::as_str),
+            Some("SUPER-SECRET-TLS-KEY")
+        );
+        assert!(crate::validate_profile(&profile).is_ok());
+
+        store.save_profile(&profile).unwrap();
+        let dir = store.profile_dir(profile.id);
+        let json = fs::read_to_string(dir.join("profile.json")).unwrap();
+        let ovpn = fs::read_to_string(dir.join("config.ovpn")).unwrap();
+
+        assert!(!json.contains("SUPER-SECRET-PRIVATE-KEY"));
+        assert!(!json.contains("SUPER-SECRET-TLS-KEY"));
+        assert!(!ovpn.contains("SUPER-SECRET-PRIVATE-KEY"));
+        assert!(!ovpn.contains("SUPER-SECRET-TLS-KEY"));
+        assert!(ovpn.contains("# [cat-vpn:keyring:key]"));
+        assert!(ovpn.contains("# [cat-vpn:keyring:tls-crypt]"));
 
         let _ = fs::remove_dir_all(root);
     }

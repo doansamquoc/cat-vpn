@@ -2,21 +2,20 @@ use crate::backend::{
     BackendError, BackendEvent, BoxFuture, DynVpnBackend, PersistedSessionState, SessionEndReason,
     SessionEvent,
 };
-use crate::dns_manager::{ensure_run_dir, write_private_file, DnsConfig, DnsManager};
+use crate::dns_manager::{DnsConfig, DnsManager};
 use cat_vpn_core::{
     sanitize_wg_for_helper, ConnectPayload, ConnectRequest, ConnectionState, LogEntry, VpnProtocol,
     SECRET_KEY_WG_PRESHARED, SECRET_KEY_WG_PRIVATE,
 };
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt;
 use tokio::net::lookup_host;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, Mutex};
-use uuid::Uuid;
+use zeroize::Zeroize;
 
 const WG_IFACE_PREFIX: &str = "catwg";
 const WG_POLICY_BASE: u32 = 52000;
@@ -82,8 +81,8 @@ impl DynVpnBackend for WireGuardBackend {
         dns: Arc<DnsManager>,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(async move {
-            let cfg = match request.payload {
-                ConnectPayload::WireGuard { config } => config,
+            let cfg = match &request.payload {
+                ConnectPayload::WireGuard { config } => config.clone(),
                 _ => return Err(BackendError::UnsupportedProtocol(request.protocol)),
             };
 
@@ -124,20 +123,16 @@ impl DynVpnBackend for WireGuardBackend {
                 error_message: None,
             });
 
-            let run_dir = ensure_run_dir();
-            let tmp_conf = run_dir.join(format!("wg-{}.conf", Uuid::new_v4()));
             let manage_shared_rule = !has_other_full_tunnel;
             let setup_res = setup_wg_interface(
                 &iface,
                 table,
-                &tmp_conf,
                 &sanitized,
                 &dns,
                 manage_shared_rule,
                 emit.clone(),
             )
             .await;
-            let _ = fs::remove_file(&tmp_conf);
 
             if let Err(e) = setup_res {
                 teardown_wg_interface(&iface, table, &dns, manage_shared_rule).await;
@@ -375,7 +370,6 @@ impl DynVpnBackend for WireGuardBackend {
 async fn setup_wg_interface<F>(
     iface: &str,
     table: u32,
-    tmp_conf: &Path,
     sanitized: &cat_vpn_core::SanitizedWireGuard,
     dns: &Arc<DnsManager>,
     manage_shared_rule: bool,
@@ -388,19 +382,29 @@ where
     // Resolve hostname endpoint cleanly before invoking `wg setconf` to avoid DNS loops.
     if !sanitized.endpoint.is_empty() {
         if let Ok(resolved) = resolve_endpoint_ip(&sanitized.endpoint).await {
-            setconf_text = replace_endpoint_line(&setconf_text, &resolved);
+            let replaced = replace_endpoint_line(&setconf_text, &resolved);
+            setconf_text.zeroize();
+            setconf_text = replaced;
         }
     }
-    write_private_file(tmp_conf, &setconf_text)?;
 
-    run_checked("ip", &["link", "add", "dev", iface, "type", "wireguard"])
+    let add_res = run_checked("ip", &["link", "add", "dev", iface, "type", "wireguard"])
         .await
-        .map_err(BackendError::Transient)?;
+        .map_err(BackendError::Transient);
+    if let Err(e) = add_res {
+        setconf_text.zeroize();
+        return Err(e);
+    }
 
-    let conf_str = tmp_conf.to_string_lossy().to_string();
-    run_checked("wg", &["setconf", iface, &conf_str])
-        .await
-        .map_err(BackendError::FatalConfig)?;
+    let setconf_res = run_checked_with_stdin(
+        "wg",
+        &["setconf", iface, "/dev/stdin"],
+        setconf_text.as_bytes(),
+    )
+    .await
+    .map_err(BackendError::FatalConfig);
+    setconf_text.zeroize();
+    setconf_res?;
 
     if let Some(mtu) = sanitized.mtu {
         let mtu_str = mtu.to_string();
@@ -646,6 +650,41 @@ async fn run_checked(bin: &str, args: &[&str]) -> Result<(), String> {
         .output()
         .await
         .map_err(|e| format!("Failed to run {bin}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(format!(
+            "{bin} {} failed ({}): {}",
+            args.join(" "),
+            out.status,
+            err.trim()
+        ))
+    }
+}
+
+async fn run_checked_with_stdin(bin: &str, args: &[&str], input: &[u8]) -> Result<(), String> {
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to run {bin}: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(input)
+            .await
+            .map_err(|e| format!("Failed to write stdin to {bin}: {e}"))?;
+        stdin
+            .shutdown()
+            .await
+            .map_err(|e| format!("Failed to close stdin for {bin}: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .await
+        .map_err(|e| format!("Failed to wait for {bin}: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {

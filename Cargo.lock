@@ -262,11 +262,13 @@ version = "0.1.2-beta.202612271556"
 dependencies = [
  "base64",
  "dirs",
+ "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -291,6 +293,7 @@ dependencies = [
  "uuid",
  "x11rb",
  "zbus 4.4.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -299,6 +302,7 @@ version = "0.1.2-beta.202612271556"
 dependencies = [
  "base64",
  "cat-vpn-core",
+ "libc",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -308,6 +312,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zbus 4.4.0",
+ "zeroize",
 ]
 
 [[package]]

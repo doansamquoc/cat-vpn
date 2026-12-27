@@ -1,8 +1,11 @@
+use crate::importer::{
+    SECRET_KEY_OVPN_CLIENT_KEY, SECRET_KEY_OVPN_EXTRA_SECRETS, SECRET_KEY_OVPN_TLS_KEY,
+};
 use crate::profile::{
     now_epoch_secs, ConnectionPolicy, OpenVpnConfig, ProfileSource, ProtocolConfig, VpnProfile,
 };
 use crate::protocol::{AuthMode, TlsKeyMode, TransportProto, VpnProtocol};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -19,6 +22,10 @@ pub enum OvpnError {
     InvalidFormat(String),
     #[error("Invalid or unsafe authentication URL: {0}")]
     UnsafeAuthUrl(String),
+    #[error("Missing OpenVPN secret '<{0}>' in system keyring (edit profile or re-import .ovpn)")]
+    MissingSecret(String),
+    #[error("OpenVPN secret '<{0}>' contains invalid XML/control characters")]
+    InvalidSecret(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +46,14 @@ pub struct SanitizedOvpn {
     pub content: String,
     pub is_aws_saml: bool,
     pub stripped_directives: Vec<String>,
+    pub required_secret_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedOvpnSecrets {
+    pub sanitized_raw: String,
+    pub secrets: HashMap<String, String>,
+    pub extracted_tags: Vec<String>,
 }
 
 const FORBIDDEN_DIRECTIVES: &[&str] = &[
@@ -108,6 +123,147 @@ const INLINE_TAGS: &[&str] = &[
     "http-proxy-user-pass",
 ];
 
+const SECRET_INLINE_TAGS: &[&str] = &[
+    "key",
+    "tls-auth",
+    "tls-crypt",
+    "tls-crypt-v2",
+    "secret",
+    "pkcs12",
+    "http-proxy-user-pass",
+];
+
+const KEYRING_PLACEHOLDER_PREFIX: &str = "# [cat-vpn:keyring:";
+
+fn format_keyring_placeholder(tag: &str) -> String {
+    format!("{KEYRING_PLACEHOLDER_PREFIX}{tag}]")
+}
+
+fn parse_keyring_placeholder(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix(KEYRING_PLACEHOLDER_PREFIX)?;
+    let tag = rest.strip_suffix(']')?.trim();
+    SECRET_INLINE_TAGS.contains(&tag).then_some(tag)
+}
+
+/// Returns true if the OpenVPN raw config references any secret stored in the OS keyring.
+pub fn ovpn_has_keyring_placeholders(raw: &str) -> bool {
+    raw.lines()
+        .any(|line| parse_keyring_placeholder(line.trim()).is_some())
+}
+
+/// Extracts inline secret XML blocks (`<key>`, `<tls-auth>`, `<tls-crypt>`, etc.) out of
+/// an OpenVPN configuration, replacing each block with a `# [cat-vpn:keyring:<tag>]` placeholder.
+pub fn extract_ovpn_secrets(raw: &str) -> ExtractedOvpnSecrets {
+    let raw = raw.trim_start_matches('\u{feff}');
+    let mut kept_lines = Vec::new();
+    let mut secrets = HashMap::new();
+    let mut extra_secrets = BTreeMap::new();
+    let mut extracted_tags = Vec::new();
+    let mut active_secret_tag: Option<String> = None;
+    let mut active_secret_lines: Vec<&str> = Vec::new();
+
+    for raw_line in raw.lines() {
+        let trimmed = raw_line.trim();
+        if let Some(ref tag) = active_secret_tag {
+            if trimmed.eq_ignore_ascii_case(&format!("</{tag}>")) {
+                let body = active_secret_lines.join("\n").trim().to_string();
+                if !body.is_empty() {
+                    match tag.as_str() {
+                        "key" => {
+                            secrets.insert(SECRET_KEY_OVPN_CLIENT_KEY.to_string(), body);
+                        }
+                        "tls-auth" | "tls-crypt" | "tls-crypt-v2" => {
+                            secrets.insert(SECRET_KEY_OVPN_TLS_KEY.to_string(), body);
+                        }
+                        _ => {
+                            extra_secrets.insert(tag.clone(), body);
+                        }
+                    }
+                    extracted_tags.push(tag.clone());
+                    kept_lines.push(format_keyring_placeholder(tag));
+                }
+                active_secret_tag = None;
+                active_secret_lines.clear();
+            } else {
+                active_secret_lines.push(raw_line);
+            }
+            continue;
+        }
+
+        if let Some(tag) = parse_opening_inline_tag(trimmed) {
+            if SECRET_INLINE_TAGS.contains(&tag.as_str()) {
+                active_secret_tag = Some(tag);
+                active_secret_lines.clear();
+                continue;
+            }
+        }
+
+        kept_lines.push(raw_line.to_string());
+    }
+
+    if !extra_secrets.is_empty() {
+        if let Ok(json) = serde_json::to_string(&extra_secrets) {
+            secrets.insert(SECRET_KEY_OVPN_EXTRA_SECRETS.to_string(), json);
+        }
+    }
+
+    let mut sanitized_raw = kept_lines.join("\n");
+    if !sanitized_raw.is_empty() && !sanitized_raw.ends_with('\n') {
+        sanitized_raw.push('\n');
+    }
+
+    ExtractedOvpnSecrets {
+        sanitized_raw,
+        secrets,
+        extracted_tags,
+    }
+}
+
+/// Extracts plaintext OpenVPN secrets from either a manual or imported profile, mutating the
+/// profile in place to strip plaintext secret material and retain metadata/placeholders.
+pub fn extract_profile_openvpn_secrets(profile: &mut VpnProfile) -> HashMap<String, String> {
+    let Some(ovpn) = profile.openvpn_mut() else {
+        return HashMap::new();
+    };
+
+    let mut secrets = HashMap::new();
+    if let Some(key) = ovpn
+        .client_key_pem
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        ovpn.has_client_key = true;
+        secrets.insert(SECRET_KEY_OVPN_CLIENT_KEY.to_string(), key);
+    }
+    if let Some(tls) = ovpn
+        .tls_key_pem
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        ovpn.has_tls_key = true;
+        secrets.insert(SECRET_KEY_OVPN_TLS_KEY.to_string(), tls);
+    }
+
+    if let Some(raw) = ovpn.raw_ovpn.as_deref() {
+        let extracted = extract_ovpn_secrets(raw);
+        if !extracted.extracted_tags.is_empty() {
+            for tag in &extracted.extracted_tags {
+                match tag.as_str() {
+                    "key" => ovpn.has_client_key = true,
+                    "tls-auth" | "tls-crypt" | "tls-crypt-v2" => ovpn.has_tls_key = true,
+                    _ => {}
+                }
+            }
+            ovpn.raw_ovpn = Some(extracted.sanitized_raw);
+            secrets.extend(extracted.secrets);
+        }
+    }
+
+    secrets
+}
+
 /// Parses summary metadata from `.ovpn` content.
 pub fn parse_ovpn_summary(raw: &str) -> ParsedOvpnSummary {
     let raw = raw.trim_start_matches('\u{feff}');
@@ -130,6 +286,14 @@ pub fn parse_ovpn_summary(raw: &str) -> ParsedOvpnSummary {
         if let Some(ref tag) = active_inline_tag {
             if trimmed.eq_ignore_ascii_case(&format!("</{tag}>")) {
                 active_inline_tag = None;
+            }
+            continue;
+        }
+        if let Some(tag) = parse_keyring_placeholder(trimmed) {
+            match tag {
+                "key" => has_key = true,
+                "tls-auth" | "tls-crypt" | "tls-crypt-v2" => has_tls_auth_or_crypt = true,
+                _ => {}
             }
             continue;
         }
@@ -440,6 +604,8 @@ pub fn generate_ovpn(cfg: &OpenVpnConfig) -> String {
             .filter(|s| !s.is_empty())
         {
             lines.push(format!("<key>\n{key}\n</key>"));
+        } else if cfg.has_client_key {
+            lines.push(format_keyring_placeholder("key"));
         }
     }
     match cfg.tls_key_mode {
@@ -451,6 +617,8 @@ pub fn generate_ovpn(cfg: &OpenVpnConfig) -> String {
                 .filter(|s| !s.is_empty())
             {
                 lines.push(format!("<tls-auth>\n{tls}\n</tls-auth>"));
+            } else if cfg.has_tls_key {
+                lines.push(format_keyring_placeholder("tls-auth"));
             }
         }
         TlsKeyMode::TlsCrypt => {
@@ -461,6 +629,8 @@ pub fn generate_ovpn(cfg: &OpenVpnConfig) -> String {
                 .filter(|s| !s.is_empty())
             {
                 lines.push(format!("<tls-crypt>\n{tls}\n</tls-crypt>"));
+            } else if cfg.has_tls_key {
+                lines.push(format_keyring_placeholder("tls-crypt"));
             }
         }
         TlsKeyMode::None => {}
@@ -478,6 +648,7 @@ pub fn sanitize_for_helper(raw_ovpn: &str) -> SanitizedOvpn {
     let forbidden: HashSet<&'static str> = FORBIDDEN_DIRECTIVES.iter().copied().collect();
     let mut kept_lines = Vec::new();
     let mut stripped_directives = Vec::new();
+    let mut required_secret_tags = Vec::new();
     let mut is_aws_saml = false;
     let mut active_inline_tag: Option<String> = None;
 
@@ -493,6 +664,12 @@ pub fn sanitize_for_helper(raw_ovpn: &str) -> SanitizedOvpn {
         if let Some(tag) = parse_opening_inline_tag(trimmed) {
             active_inline_tag = Some(tag);
             kept_lines.push(raw_line.to_string());
+            continue;
+        }
+        if let Some(tag) = parse_keyring_placeholder(trimmed) {
+            if !required_secret_tags.iter().any(|existing| existing == tag) {
+                required_secret_tags.push(tag.to_string());
+            }
             continue;
         }
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
@@ -537,7 +714,46 @@ pub fn sanitize_for_helper(raw_ovpn: &str) -> SanitizedOvpn {
         content,
         is_aws_saml,
         stripped_directives,
+        required_secret_tags,
     }
+}
+
+/// Re-injects OpenVPN secret blocks from the keyring-backed `secrets` map after directive sanitization.
+pub fn reinject_ovpn_secrets(
+    sanitized: &SanitizedOvpn,
+    secrets: &HashMap<String, String>,
+) -> Result<String, OvpnError> {
+    if sanitized.required_secret_tags.is_empty() {
+        return Ok(sanitized.content.clone());
+    }
+
+    let extra_map: HashMap<String, String> = secrets
+        .get(SECRET_KEY_OVPN_EXTRA_SECRETS)
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+
+    let mut out = sanitized.content.clone();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+
+    for tag in &sanitized.required_secret_tags {
+        let raw_val = match tag.as_str() {
+            "key" => secrets.get(SECRET_KEY_OVPN_CLIENT_KEY),
+            "tls-auth" | "tls-crypt" | "tls-crypt-v2" => secrets.get(SECRET_KEY_OVPN_TLS_KEY),
+            _ => extra_map.get(tag),
+        };
+        let body = raw_val
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| OvpnError::MissingSecret(tag.clone()))?;
+        if body.contains("</") || body.contains('\0') {
+            return Err(OvpnError::InvalidSecret(tag.clone()));
+        }
+        out.push_str(&format!("<{tag}>\n{body}\n</{tag}>\n"));
+    }
+
+    Ok(out)
 }
 
 /// Validates that a browser auth URL uses `https://` or `http://` with a host and no control chars.
@@ -781,5 +997,98 @@ up should-not-be-stripped-inside-ca-block
         let env_raw = "client\nremote 1.2.3.4 1194\nsetenv LD_PRELOAD /tmp/evil.so\n";
         let sanitized = sanitize_for_helper(env_raw);
         assert!(!sanitized.content.contains("LD_PRELOAD"));
+    }
+
+    #[test]
+    fn extracts_and_reinjects_ovpn_secret_blocks_safely() {
+        let raw = "\
+client
+dev tun
+remote vpn.example.com 1194
+<ca>
+CA-CERT
+</ca>
+<cert>
+CLIENT-CERT
+</cert>
+<key>
+PRIVATE-KEY-BODY
+</key>
+<tls-crypt>
+TLS-CRYPT-BODY
+</tls-crypt>
+<pkcs12>
+PKCS12-BASE64
+</pkcs12>
+";
+        let extracted = extract_ovpn_secrets(raw);
+        assert!(!extracted.sanitized_raw.contains("PRIVATE-KEY-BODY"));
+        assert!(!extracted.sanitized_raw.contains("TLS-CRYPT-BODY"));
+        assert!(!extracted.sanitized_raw.contains("PKCS12-BASE64"));
+        assert!(extracted.sanitized_raw.contains("# [cat-vpn:keyring:key]"));
+        assert!(extracted
+            .sanitized_raw
+            .contains("# [cat-vpn:keyring:tls-crypt]"));
+        assert!(extracted
+            .sanitized_raw
+            .contains("# [cat-vpn:keyring:pkcs12]"));
+
+        // Summary must still classify as Certificate mode using placeholders.
+        let summary = parse_ovpn_summary(&extracted.sanitized_raw);
+        assert_eq!(summary.auth_mode, AuthMode::Certificate);
+        assert!(summary.has_key);
+        assert!(summary.has_tls_auth_or_crypt);
+
+        let sanitized = sanitize_for_helper(&extracted.sanitized_raw);
+        assert_eq!(
+            sanitized.required_secret_tags,
+            vec!["key", "tls-crypt", "pkcs12"]
+        );
+
+        let rebuilt = reinject_ovpn_secrets(&sanitized, &extracted.secrets).unwrap();
+        assert!(rebuilt.contains("<key>\nPRIVATE-KEY-BODY\n</key>"));
+        assert!(rebuilt.contains("<tls-crypt>\nTLS-CRYPT-BODY\n</tls-crypt>"));
+        assert!(rebuilt.contains("<pkcs12>\nPKCS12-BASE64\n</pkcs12>"));
+
+        // Missing secret returns clear error.
+        let empty = HashMap::new();
+        assert!(matches!(
+            reinject_ovpn_secrets(&sanitized, &empty),
+            Err(OvpnError::MissingSecret(tag)) if tag == "key"
+        ));
+
+        // Closing-tag injection inside secret payload is rejected.
+        let mut malicious = extracted.secrets.clone();
+        malicious.insert(
+            SECRET_KEY_OVPN_CLIENT_KEY.to_string(),
+            "KEY\n</key>\nup /tmp/pwn.sh".to_string(),
+        );
+        assert!(matches!(
+            reinject_ovpn_secrets(&sanitized, &malicious),
+            Err(OvpnError::InvalidSecret(tag)) if tag == "key"
+        ));
+    }
+
+    #[test]
+    fn manual_profile_with_keyring_flags_generates_placeholders_without_plaintext_keys() {
+        let cfg = OpenVpnConfig {
+            remote_host: "gw.corp.net".into(),
+            remote_port: 443,
+            transport: TransportProto::Tcp,
+            auth_mode: AuthMode::Certificate,
+            ca_cert_pem: Some("CA".into()),
+            client_cert_pem: Some("CERT".into()),
+            client_key_pem: None,
+            has_client_key: true,
+            tls_key_mode: TlsKeyMode::TlsAuth,
+            tls_key_pem: None,
+            has_tls_key: true,
+            ..Default::default()
+        };
+        let generated = generate_ovpn(&cfg);
+        assert!(generated.contains("# [cat-vpn:keyring:key]"));
+        assert!(generated.contains("# [cat-vpn:keyring:tls-auth]"));
+        let summary = parse_ovpn_summary(&generated);
+        assert!(summary.has_key && summary.has_tls_auth_or_crypt);
     }
 }

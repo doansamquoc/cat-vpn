@@ -1,6 +1,8 @@
+pub use cat_vpn_core::{ensure_private_dir as create_private_dir, write_private_file};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
@@ -37,14 +39,14 @@ pub struct DnsManager {
 }
 
 impl DnsManager {
-    pub fn new() -> Self {
-        let run_dir = ensure_run_dir();
+    pub fn new() -> io::Result<Self> {
+        let run_dir = ensure_run_dir()?;
         let state_path = run_dir.join(DEFAULT_DNS_STATE_FILE);
-        Self {
+        Ok(Self {
             run_dir,
             state_path,
             lock: Mutex::new(()),
-        }
+        })
     }
 
     #[cfg(test)]
@@ -253,12 +255,6 @@ impl DnsManager {
     }
 }
 
-impl Default for DnsManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 async fn revert_record(rec: &DnsStateRecord) {
     match rec.method.as_str() {
         "resolvectl" => {
@@ -386,34 +382,28 @@ async fn run_cmd(bin: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
-pub fn ensure_run_dir() -> PathBuf {
+pub fn ensure_run_dir() -> io::Result<PathBuf> {
     let primary = PathBuf::from(DEFAULT_RUN_DIR);
     if create_private_dir(&primary).is_ok() {
-        return primary;
+        return Ok(primary);
     }
-    let fallback = std::env::temp_dir().join("cat-vpn-run");
-    let _ = create_private_dir(&fallback);
-    fallback
-}
-
-pub fn create_private_dir(path: &Path) -> Result<(), std::io::Error> {
-    fs::create_dir_all(path)?;
+    if let Ok(xdg_runtime) = std::env::var("XDG_RUNTIME_DIR") {
+        let trimmed = xdg_runtime.trim();
+        if !trimmed.is_empty() {
+            let xdg_dir = PathBuf::from(trimmed).join("cat-vpn");
+            if create_private_dir(&xdg_dir).is_ok() {
+                return Ok(xdg_dir);
+            }
+        }
+    }
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
+    let uid_suffix = unsafe { libc::geteuid() };
+    #[cfg(not(unix))]
+    let uid_suffix = 0_u32;
 
-pub fn write_private_file(path: &Path, content: &str) -> Result<(), std::io::Error> {
-    fs::write(path, content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    let fallback = std::env::temp_dir().join(format!("cat-vpn-run-{uid_suffix}"));
+    create_private_dir(&fallback)?;
+    Ok(fallback)
 }
 
 #[cfg(test)]

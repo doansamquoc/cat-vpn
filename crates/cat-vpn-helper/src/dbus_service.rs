@@ -1,9 +1,11 @@
 use crate::package_manager::{detect_all_engines, execute_engine_action};
-use crate::polkit::check_caller_authorized;
+use crate::polkit::{check_caller_authorized, check_caller_authorized_for};
 use crate::session_manager::{SessionEventSink, SessionManager};
 use cat_vpn_core::{
     AuthPromptRequest, ConnectPayload, ConnectRequest, ConnectionPolicy, EngineProgressEvent,
-    LogEntry, StatusSnapshot, VpnProtocol, CONNECT_REQUEST_SCHEMA_VERSION,
+    LogEntry, StatusSnapshot, VpnProtocol, CONNECT_REQUEST_SCHEMA_VERSION, DBUS_INTERFACE,
+    DBUS_OBJECT_PATH, POLKIT_ACTION_ID, POLKIT_ENGINE_ACTION_ID, SECRET_KEY_OVPN_KEY_PASSPHRASE,
+    SECRET_KEY_OVPN_PASSWORD,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use zbus::object_server::SignalContext;
 use zbus::{interface, message::Header, Connection};
+use zeroize::Zeroize;
 
 pub struct DbusEventSink {
     conn: Connection,
@@ -28,7 +31,7 @@ impl SessionEventSink for DbusEventSink {
         let conn = self.conn.clone();
         tokio::spawn(async move {
             if let (Ok(ctxt), Ok(json)) = (
-                SignalContext::new(&conn, cat_vpn_core::DBUS_OBJECT_PATH),
+                SignalContext::new(&conn, DBUS_OBJECT_PATH),
                 serde_json::to_string(&snapshot),
             ) {
                 let _ = HelperService::status_changed(&ctxt, json).await;
@@ -40,7 +43,7 @@ impl SessionEventSink for DbusEventSink {
         let conn = self.conn.clone();
         tokio::spawn(async move {
             if let (Ok(ctxt), Ok(json)) = (
-                SignalContext::new(&conn, cat_vpn_core::DBUS_OBJECT_PATH),
+                SignalContext::new(&conn, DBUS_OBJECT_PATH),
                 serde_json::to_string(&snapshots),
             ) {
                 let _ = HelperService::sessions_changed(&ctxt, json).await;
@@ -48,23 +51,52 @@ impl SessionEventSink for DbusEventSink {
         });
     }
 
-    fn on_web_auth_required(&self, session_id: u64, url: String) {
+    fn on_web_auth_required(&self, session_id: u64, url: String, target_sender: Option<String>) {
         let conn = self.conn.clone();
         tokio::spawn(async move {
-            if let Ok(ctxt) = SignalContext::new(&conn, cat_vpn_core::DBUS_OBJECT_PATH) {
+            if let Some(ref dest) = target_sender {
+                let _ = conn
+                    .emit_signal(
+                        Some(dest.as_str()),
+                        DBUS_OBJECT_PATH,
+                        DBUS_INTERFACE,
+                        "WebAuthRequired",
+                        &url,
+                    )
+                    .await;
+                let _ = conn
+                    .emit_signal(
+                        Some(dest.as_str()),
+                        DBUS_OBJECT_PATH,
+                        DBUS_INTERFACE,
+                        "SessionWebAuthRequired",
+                        &(session_id, &url),
+                    )
+                    .await;
+            } else if let Ok(ctxt) = SignalContext::new(&conn, DBUS_OBJECT_PATH) {
                 let _ = HelperService::web_auth_required(&ctxt, url.clone()).await;
                 let _ = HelperService::session_web_auth_required(&ctxt, session_id, url).await;
             }
         });
     }
 
-    fn on_auth_prompt_required(&self, prompt: AuthPromptRequest) {
+    fn on_auth_prompt_required(&self, prompt: AuthPromptRequest, target_sender: Option<String>) {
         let conn = self.conn.clone();
         tokio::spawn(async move {
-            if let (Ok(ctxt), Ok(json)) = (
-                SignalContext::new(&conn, cat_vpn_core::DBUS_OBJECT_PATH),
-                serde_json::to_string(&prompt),
-            ) {
+            let Ok(json) = serde_json::to_string(&prompt) else {
+                return;
+            };
+            if let Some(ref dest) = target_sender {
+                let _ = conn
+                    .emit_signal(
+                        Some(dest.as_str()),
+                        DBUS_OBJECT_PATH,
+                        DBUS_INTERFACE,
+                        "AuthPromptRequired",
+                        &json,
+                    )
+                    .await;
+            } else if let Ok(ctxt) = SignalContext::new(&conn, DBUS_OBJECT_PATH) {
                 let _ = HelperService::auth_prompt_required(&ctxt, json).await;
             }
         });
@@ -74,7 +106,7 @@ impl SessionEventSink for DbusEventSink {
         let conn = self.conn.clone();
         tokio::spawn(async move {
             if let (Ok(ctxt), Ok(json)) = (
-                SignalContext::new(&conn, cat_vpn_core::DBUS_OBJECT_PATH),
+                SignalContext::new(&conn, DBUS_OBJECT_PATH),
                 serde_json::to_string(&entry),
             ) {
                 let _ = HelperService::log_received(&ctxt, json).await;
@@ -101,11 +133,36 @@ impl HelperService {
             .store(now_epoch(), Ordering::Relaxed);
     }
 
-    async fn authorize(&self, conn: &Connection, hdr: &Header<'_>) -> zbus::fdo::Result<()> {
+    async fn authorize(&self, conn: &Connection, hdr: &Header<'_>) -> zbus::fdo::Result<String> {
         let sender = hdr
             .sender()
             .ok_or_else(|| zbus::fdo::Error::AccessDenied("Missing D-Bus sender".into()))?;
-        check_caller_authorized(conn, sender.as_str()).await
+        check_caller_authorized(conn, sender.as_str()).await?;
+        Ok(sender.to_string())
+    }
+
+    async fn authorize_non_interactive(
+        &self,
+        conn: &Connection,
+        hdr: &Header<'_>,
+    ) -> zbus::fdo::Result<String> {
+        let sender = hdr
+            .sender()
+            .ok_or_else(|| zbus::fdo::Error::AccessDenied("Missing D-Bus sender".into()))?;
+        check_caller_authorized_for(conn, sender.as_str(), POLKIT_ACTION_ID, false).await?;
+        Ok(sender.to_string())
+    }
+
+    async fn authorize_engines(
+        &self,
+        conn: &Connection,
+        hdr: &Header<'_>,
+    ) -> zbus::fdo::Result<String> {
+        let sender = hdr
+            .sender()
+            .ok_or_else(|| zbus::fdo::Error::AccessDenied("Missing D-Bus sender".into()))?;
+        check_caller_authorized_for(conn, sender.as_str(), POLKIT_ENGINE_ACTION_ID, true).await?;
+        Ok(sender.to_string())
     }
 }
 
@@ -116,16 +173,18 @@ impl HelperService {
         &self,
         #[zbus(connection)] conn: &Connection,
         #[zbus(header)] hdr: Header<'_>,
-        request_json: String,
+        mut request_json: String,
     ) -> zbus::fdo::Result<()> {
         self.touch();
-        self.authorize(conn, &hdr).await?;
+        let sender = self.authorize(conn, &hdr).await?;
 
-        let request: ConnectRequest = serde_json::from_str(&request_json)
+        let parsed = serde_json::from_str::<ConnectRequest>(&request_json);
+        request_json.zeroize();
+        let request = parsed
             .map_err(|e| zbus::fdo::Error::InvalidArgs(format!("Invalid ConnectRequest: {e}")))?;
 
         self.session_manager
-            .connect(request)
+            .connect_for_sender(request, Some(sender))
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
@@ -141,19 +200,24 @@ impl HelperService {
         sso_skip_initial_auth: bool,
         raw_ovpn: String,
         saved_username: String,
-        saved_password: String,
-        saved_key_passphrase: String,
+        mut saved_password: String,
+        mut saved_key_passphrase: String,
     ) -> zbus::fdo::Result<()> {
         self.touch();
-        self.authorize(conn, &hdr).await?;
+        let sender = self.authorize(conn, &hdr).await?;
 
         let mut secrets = HashMap::new();
         if !saved_password.is_empty() {
-            secrets.insert("password".into(), saved_password);
+            secrets.insert(SECRET_KEY_OVPN_PASSWORD.into(), saved_password.clone());
         }
+        saved_password.zeroize();
         if !saved_key_passphrase.is_empty() {
-            secrets.insert("key_passphrase".into(), saved_key_passphrase);
+            secrets.insert(
+                SECRET_KEY_OVPN_KEY_PASSPHRASE.into(),
+                saved_key_passphrase.clone(),
+            );
         }
+        saved_key_passphrase.zeroize();
 
         let request = ConnectRequest {
             schema_version: CONNECT_REQUEST_SCHEMA_VERSION,
@@ -170,7 +234,7 @@ impl HelperService {
         };
 
         self.session_manager
-            .connect(request)
+            .connect_for_sender(request, Some(sender))
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
@@ -181,7 +245,7 @@ impl HelperService {
         #[zbus(header)] hdr: Header<'_>,
     ) -> zbus::fdo::Result<()> {
         self.touch();
-        self.authorize(conn, &hdr).await?;
+        let _ = self.authorize(conn, &hdr).await?;
         self.session_manager
             .disconnect()
             .await
@@ -195,7 +259,7 @@ impl HelperService {
         session_id: u64,
     ) -> zbus::fdo::Result<()> {
         self.touch();
-        self.authorize(conn, &hdr).await?;
+        let _ = self.authorize(conn, &hdr).await?;
         self.session_manager
             .disconnect_session(session_id)
             .await
@@ -208,12 +272,17 @@ impl HelperService {
         #[zbus(header)] hdr: Header<'_>,
         request_id: String,
         username: String,
-        secret: String,
+        mut secret: String,
     ) -> zbus::fdo::Result<()> {
         self.touch();
-        self.authorize(conn, &hdr).await?;
+        if let Err(err) = self.authorize(conn, &hdr).await {
+            secret.zeroize();
+            return Err(err);
+        }
+        let secret_copy = secret.clone();
+        secret.zeroize();
         self.session_manager
-            .submit_auth(request_id, username, secret)
+            .submit_auth(request_id, username, secret_copy)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
@@ -225,30 +294,51 @@ impl HelperService {
         session_id: u64,
         request_id: String,
         username: String,
-        secret: String,
+        mut secret: String,
     ) -> zbus::fdo::Result<()> {
         self.touch();
-        self.authorize(conn, &hdr).await?;
+        if let Err(err) = self.authorize(conn, &hdr).await {
+            secret.zeroize();
+            return Err(err);
+        }
+        let secret_copy = secret.clone();
+        secret.zeroize();
         self.session_manager
-            .submit_auth_for_session(session_id, request_id, username, secret)
+            .submit_auth_for_session(session_id, request_id, username, secret_copy)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
-    async fn get_status(&self) -> zbus::fdo::Result<String> {
+    async fn get_status(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> zbus::fdo::Result<String> {
         self.touch();
+        let _ = self.authorize_non_interactive(conn, &hdr).await?;
         let st = self.session_manager.get_status().await;
         serde_json::to_string(&st).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
-    async fn get_sessions(&self) -> zbus::fdo::Result<String> {
+    async fn get_sessions(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> zbus::fdo::Result<String> {
         self.touch();
+        let sender = self.authorize_non_interactive(conn, &hdr).await?;
+        self.session_manager.set_active_client_sender(sender).await;
         let sessions = self.session_manager.get_sessions().await;
         serde_json::to_string(&sessions).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
-    async fn get_logs(&self) -> zbus::fdo::Result<String> {
+    async fn get_logs(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] hdr: Header<'_>,
+    ) -> zbus::fdo::Result<String> {
         self.touch();
+        let _ = self.authorize_non_interactive(conn, &hdr).await?;
         let logs = self.session_manager.get_logs().await;
         serde_json::to_string(&logs).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
@@ -286,7 +376,7 @@ impl HelperService {
         engine_id: String,
     ) -> zbus::fdo::Result<()> {
         self.touch();
-        self.authorize(conn, &hdr).await?;
+        let _ = self.authorize_engines(conn, &hdr).await?;
         // Only stop the active VPN session if it belongs to the engine being uninstalled.
         if let Some(proto) = VpnProtocol::from_id(&engine_id) {
             self.session_manager.disconnect_if_protocol(proto).await;
@@ -333,7 +423,7 @@ impl HelperService {
         action: &'static str,
     ) -> zbus::fdo::Result<()> {
         self.touch();
-        self.authorize(conn, hdr).await?;
+        let _ = self.authorize_engines(conn, hdr).await?;
         self.spawn_engine_task_authorized(conn, engine_id, action);
         Ok(())
     }
