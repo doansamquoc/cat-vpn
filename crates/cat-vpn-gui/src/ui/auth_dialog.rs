@@ -7,17 +7,56 @@ use libadwaita::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// Closes an `adw::Dialog` at most once.
+/// Calling `adw_dialog_force_close()` twice on a floating `AdwDialog` can crash in `gtk_window_close()`.
+fn safe_force_close(dialog: &adw::Dialog, closed: &Cell<bool>) {
+    if !closed.replace(true) {
+        dialog.force_close();
+    }
+}
+
 /// Handle to a currently displayed authentication modal dialog.
 pub struct ActiveAuthDialog {
     dialog: adw::Dialog,
     dismissed: Rc<Cell<bool>>,
+    closed: Rc<Cell<bool>>,
 }
 
 impl ActiveAuthDialog {
+    #[cfg(test)]
+    pub fn dialog(&self) -> &adw::Dialog {
+        &self.dialog
+    }
+
+    pub fn is_same_dialog(&self, other: &adw::Dialog) -> bool {
+        self.dialog == *other
+    }
+
     /// Closes the dialog programmatically without triggering the cancel/disconnect callback.
     pub fn force_close_without_cancel(&self) {
         self.dismissed.set(true);
-        self.dialog.force_close();
+        safe_force_close(&self.dialog, &self.closed);
+    }
+}
+
+/// Handle to a currently displayed browser sign-in (`WEB_AUTH` / SAML) modal dialog.
+pub struct ActiveWebAuthDialog {
+    dialog: adw::Dialog,
+    closed: Rc<Cell<bool>>,
+}
+
+impl ActiveWebAuthDialog {
+    #[cfg(test)]
+    pub fn dialog(&self) -> &adw::Dialog {
+        &self.dialog
+    }
+
+    pub fn is_same_dialog(&self, other: &adw::Dialog) -> bool {
+        self.dialog == *other
+    }
+
+    pub fn force_close(&self) {
+        safe_force_close(&self.dialog, &self.closed);
     }
 }
 
@@ -28,6 +67,7 @@ pub fn present_auth_dialog(
     req: AuthPromptRequest,
     on_submit: Rc<dyn Fn(String, String, String, AuthPromptKind, bool)>,
     on_cancel: Rc<dyn Fn()>,
+    on_closed: Rc<dyn Fn(&adw::Dialog)>,
 ) -> ActiveAuthDialog {
     let title = tr(match req.kind {
         AuthPromptKind::OtpChallenge => "verification-code",
@@ -152,6 +192,7 @@ pub fn present_auth_dialog(
     };
 
     let submitted = Rc::new(Cell::new(false));
+    let closed = Rc::new(Cell::new(false));
 
     if req.kind == AuthPromptKind::UserPass && req.can_skip_for_sso {
         let sso_btn = gtk4::Button::builder()
@@ -161,7 +202,9 @@ pub fn present_auth_dialog(
             .build();
         let dlg_c = dialog.downgrade();
         let sub_c = Rc::clone(&submitted);
+        let closed_c = Rc::clone(&closed);
         let on_sub_c = Rc::clone(&on_submit);
+        let on_closed_c = Rc::clone(&on_closed);
         let req_id_c = req.request_id.clone();
         sso_btn.connect_clicked(move |_| {
             sub_c.set(true);
@@ -173,7 +216,8 @@ pub fn present_auth_dialog(
                 false,
             );
             if let Some(dialog) = dlg_c.upgrade() {
-                dialog.force_close();
+                on_closed_c(&dialog);
+                safe_force_close(&dialog, &closed_c);
             }
         });
         vbox.append(&sso_btn);
@@ -205,7 +249,9 @@ pub fn present_auth_dialog(
     let do_submit = {
         let dlg_c = dialog.downgrade();
         let sub_c = Rc::clone(&submitted);
+        let closed_c = Rc::clone(&closed);
         let on_sub_c = Rc::clone(&on_submit);
+        let on_closed_c = Rc::clone(&on_closed);
         let req_id = req.request_id.clone();
         let kind = req.kind;
         let fallback_user = req.username_prefill.clone().unwrap_or_default();
@@ -222,7 +268,8 @@ pub fn present_auth_dialog(
             let remember = rem_c.as_ref().is_some_and(|c| c.is_active());
             on_sub_c(req_id.clone(), username, secret, kind, remember);
             if let Some(dialog) = dlg_c.upgrade() {
-                dialog.force_close();
+                on_closed_c(&dialog);
+                safe_force_close(&dialog, &closed_c);
             }
         })
     };
@@ -243,18 +290,32 @@ pub fn present_auth_dialog(
 
     {
         let dlg_c = dialog.downgrade();
+        let sub_c = Rc::clone(&submitted);
+        let closed_c = Rc::clone(&closed);
+        let cancel_cb = Rc::clone(&on_cancel);
+        let on_closed_c = Rc::clone(&on_closed);
         cancel_btn.connect_clicked(move |_| {
             if let Some(dialog) = dlg_c.upgrade() {
-                dialog.close();
+                if !closed_c.get() {
+                    on_closed_c(&dialog);
+                    if !sub_c.replace(true) {
+                        cancel_cb();
+                    }
+                    safe_force_close(&dialog, &closed_c);
+                }
             }
         });
     }
 
     {
         let sub_c = Rc::clone(&submitted);
+        let closed_c = Rc::clone(&closed);
         let cancel_cb = Rc::clone(&on_cancel);
-        dialog.connect_closed(move |_| {
-            if !sub_c.get() {
+        let on_closed_c = Rc::clone(&on_closed);
+        dialog.connect_closed(move |dlg| {
+            closed_c.set(true);
+            on_closed_c(dlg);
+            if !sub_c.replace(true) {
                 cancel_cb();
             }
         });
@@ -264,6 +325,7 @@ pub fn present_auth_dialog(
     ActiveAuthDialog {
         dialog,
         dismissed: submitted,
+        closed,
     }
 }
 
@@ -274,7 +336,8 @@ pub fn present_web_auth_dialog(
     on_open_browser: Rc<dyn Fn(String)>,
     on_copied: Rc<dyn Fn()>,
     on_cancel_connection: Rc<dyn Fn()>,
-) -> adw::Dialog {
+    on_closed: Rc<dyn Fn(&adw::Dialog)>,
+) -> ActiveWebAuthDialog {
     let dialog = adw::Dialog::builder()
         .title(tr("sign-in-required"))
         .content_width(tokens::DIALOG_WIDTH)
@@ -371,17 +434,30 @@ pub fn present_web_auth_dialog(
         });
     }
 
+    let closed = Rc::new(Cell::new(false));
     {
         let dlg_c = dialog.downgrade();
+        let closed_c = Rc::clone(&closed);
         let on_cancel_c = Rc::clone(&on_cancel_connection);
+        let on_closed_c = Rc::clone(&on_closed);
         cancel_btn.connect_clicked(move |_| {
             on_cancel_c();
             if let Some(dialog) = dlg_c.upgrade() {
-                dialog.force_close();
+                on_closed_c(&dialog);
+                safe_force_close(&dialog, &closed_c);
             }
         });
     }
 
+    {
+        let closed_c = Rc::clone(&closed);
+        let on_closed_c = Rc::clone(&on_closed);
+        dialog.connect_closed(move |dlg| {
+            closed_c.set(true);
+            on_closed_c(dlg);
+        });
+    }
+
     dialog.present(Some(parent));
-    dialog
+    ActiveWebAuthDialog { dialog, closed }
 }

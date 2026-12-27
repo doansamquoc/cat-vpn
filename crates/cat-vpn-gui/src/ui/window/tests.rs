@@ -285,6 +285,7 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
         .borrow()
         .as_ref()
         .unwrap()
+        .dialog()
         .downgrade();
     ctrl.hide_to_tray();
     settle();
@@ -294,6 +295,159 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
     assert!(sign_in.upgrade().is_none());
     assert!(ctrl.ui.borrow().is_none());
     ctrl.present();
+    assert!(commands.is_empty());
+
+    // Regression: submitting credentials closes the auth dialog, then cancelling while Connecting
+    // must not double-close the floating AdwDialog (SIGSEGV in adw_dialog_force_close).
+    let connecting_42 = StatusSnapshot {
+        session_id: 42,
+        state: ConnectionState::Connecting,
+        profile_name: Some("Lab VPN".into()),
+        ..Default::default()
+    };
+    ctrl.handle_helper_event(HelperEvent::SessionsChanged(vec![connecting_42]));
+    ctrl.handle_helper_event(HelperEvent::AuthPromptRequired(AuthPromptRequest {
+        session_id: 42,
+        request_id: "req-42".into(),
+        kind: AuthPromptKind::UserPass,
+        prompt: "Enter VPN credentials".into(),
+        echo: true,
+        username_prefill: Some("alice".into()),
+        state_id: None,
+        can_skip_for_sso: true,
+        failed_previous: false,
+    }));
+    settle();
+    assert!(ctrl.active_auth_dialog.borrow().is_some());
+    assert_eq!(ctrl.active_auth_session.get(), Some(42));
+    let (dlg_42_weak, submit_btn) = {
+        let guard = ctrl.active_auth_dialog.borrow();
+        let dlg = guard.as_ref().unwrap().dialog();
+        let btn = tracked_widgets(dlg.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.upgrade())
+            .find_map(|w| {
+                w.downcast::<gtk4::Button>().ok().filter(|b| {
+                    b.has_css_class("suggested-action") && b.label().as_deref() == Some("Connect")
+                })
+            })
+            .unwrap();
+        (dlg.downgrade(), btn)
+    };
+    submit_btn.emit_clicked();
+    drop(submit_btn);
+    settle();
+    assert!(ctrl.active_auth_dialog.borrow().is_none());
+    assert_eq!(ctrl.active_auth_session.get(), None);
+    assert!(dlg_42_weak.upgrade().is_none());
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(HelperCommand::SubmitAuth { session_id: 42, .. })
+    ));
+    // Simulate Cancel while Connecting -> SessionsChanged([])
+    ctrl.handle_helper_event(HelperEvent::SessionsChanged(Vec::new()));
+    settle();
+
+    // Regression: closing auth dialog via Cancel/Esc followed by SessionsChanged must not crash.
+    let connecting_43 = StatusSnapshot {
+        session_id: 43,
+        state: ConnectionState::Connecting,
+        profile_name: Some("Lab VPN".into()),
+        ..Default::default()
+    };
+    ctrl.handle_helper_event(HelperEvent::SessionsChanged(vec![connecting_43]));
+    ctrl.handle_helper_event(HelperEvent::AuthPromptRequired(AuthPromptRequest {
+        session_id: 43,
+        request_id: "req-43".into(),
+        kind: AuthPromptKind::UserPass,
+        prompt: "Enter VPN credentials".into(),
+        echo: true,
+        username_prefill: None,
+        state_id: None,
+        can_skip_for_sso: false,
+        failed_previous: false,
+    }));
+    settle();
+    let (dlg_43_weak, cancel_btn) = {
+        let guard = ctrl.active_auth_dialog.borrow();
+        let dlg = guard.as_ref().unwrap().dialog();
+        let btn = tracked_widgets(dlg.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.upgrade())
+            .find_map(|w| {
+                w.downcast::<gtk4::Button>()
+                    .ok()
+                    .filter(|b| b.label().as_deref() == Some("Cancel"))
+            })
+            .unwrap();
+        (dlg.downgrade(), btn)
+    };
+    cancel_btn.emit_clicked();
+    drop(cancel_btn);
+    settle();
+    assert!(ctrl.active_auth_dialog.borrow().is_none());
+    assert!(dlg_43_weak.upgrade().is_none());
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(HelperCommand::DisconnectSession(43))
+    ));
+    ctrl.handle_helper_event(HelperEvent::SessionsChanged(Vec::new()));
+    settle();
+
+    // Regression: clicking Cancel Connection in WebAuth dialog followed by SessionsChanged.
+    let waiting_44 = StatusSnapshot {
+        session_id: 44,
+        state: ConnectionState::WaitingForBrowserAuth,
+        profile_name: Some("SSO VPN".into()),
+        ..Default::default()
+    };
+    ctrl.handle_helper_event(HelperEvent::SessionsChanged(vec![waiting_44]));
+    ctrl.handle_helper_event(HelperEvent::SessionWebAuthRequired {
+        session_id: 44,
+        url: "test:offline".into(),
+    });
+    settle();
+    let cancel_web_btn = {
+        let guard = ctrl.active_web_auth_dialog.borrow();
+        let dlg = guard.as_ref().unwrap().dialog();
+        tracked_widgets(dlg.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.upgrade())
+            .find_map(|w| {
+                w.downcast::<gtk4::Button>()
+                    .ok()
+                    .filter(|b| b.has_css_class("destructive-action"))
+            })
+            .unwrap()
+    };
+    cancel_web_btn.emit_clicked();
+    settle();
+    assert!(ctrl.active_web_auth_dialog.borrow().is_none());
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(HelperCommand::DisconnectSession(44))
+    ));
+    ctrl.handle_helper_event(HelperEvent::SessionsChanged(Vec::new()));
+    settle();
+
+    // Regression: repeated force_close_without_cancel must be idempotent and never crash.
+    ctrl.handle_helper_event(HelperEvent::AuthPromptRequired(AuthPromptRequest {
+        session_id: 45,
+        request_id: "req-45".into(),
+        kind: AuthPromptKind::OtpChallenge,
+        prompt: "Enter verification code".into(),
+        echo: true,
+        username_prefill: None,
+        state_id: None,
+        can_skip_for_sso: false,
+        failed_previous: false,
+    }));
+    settle();
+    let dlg_45 = ctrl.active_auth_dialog.borrow_mut().take().unwrap();
+    ctrl.active_auth_session.set(None);
+    dlg_45.force_close_without_cancel();
+    dlg_45.force_close_without_cancel();
+    settle();
     assert!(commands.is_empty());
 
     let backup = VpnProfile::new_manual("Backup VPN".into(), Default::default());

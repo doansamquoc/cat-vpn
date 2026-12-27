@@ -12,7 +12,9 @@ use crate::secrets::{
 };
 use crate::traffic_history::TrafficHistory;
 use crate::tray::{CatTray, TrayCommand, TrayProfileItem};
-use crate::ui::auth_dialog::{present_auth_dialog, present_web_auth_dialog, ActiveAuthDialog};
+use crate::ui::auth_dialog::{
+    present_auth_dialog, present_web_auth_dialog, ActiveAuthDialog, ActiveWebAuthDialog,
+};
 use crate::ui::logs_page::{format_logs_for_export, format_utc_filename_timestamp, LogsPage};
 use crate::ui::main_page::{MainPage, MainPageCallbacks};
 use crate::ui::nav_drawer::{NavDrawer, NavDrawerCallbacks};
@@ -76,7 +78,7 @@ pub struct MainController {
     tray_handle: Option<TrayHandle<CatTray>>,
     global_menu_handle: Option<GlobalMenuHandle>,
     x11_xid: Rc<RefCell<Option<u32>>>,
-    active_web_auth_dialog: RefCell<Option<adw::Dialog>>,
+    active_web_auth_dialog: RefCell<Option<ActiveWebAuthDialog>>,
     active_web_auth_session: Cell<Option<u64>>,
     active_auth_dialog: RefCell<Option<ActiveAuthDialog>>,
     active_auth_session: Cell<Option<u64>>,
@@ -518,15 +520,59 @@ impl MainController {
         }
     }
 
+    fn schedule_next_auth_prompt(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(ctrl) = weak.upgrade() else {
+                return;
+            };
+            if ctrl.active_auth_dialog.borrow().is_some() {
+                return;
+            }
+            let next = ctrl.state.borrow_mut().pending_auth_prompts.pop_front();
+            if let Some(req) = next {
+                ctrl.present_auth_prompt(req);
+            }
+        });
+    }
+
+    fn on_auth_dialog_closed(self: &Rc<Self>, dialog: &adw::Dialog) {
+        let removed = self
+            .active_auth_dialog
+            .borrow_mut()
+            .take_if(|active| active.is_same_dialog(dialog))
+            .is_some();
+        if !removed {
+            return;
+        }
+        self.active_auth_session.set(None);
+        self.schedule_next_auth_prompt();
+        if !self.visible() && self.active_web_auth_dialog.borrow().is_none() {
+            self.schedule_release();
+        }
+    }
+
+    fn on_web_auth_dialog_closed(self: &Rc<Self>, dialog: &adw::Dialog) {
+        let removed = self
+            .active_web_auth_dialog
+            .borrow_mut()
+            .take_if(|active| active.is_same_dialog(dialog))
+            .is_some();
+        if !removed {
+            return;
+        }
+        self.active_web_auth_session.set(None);
+        if !self.visible() && self.active_auth_dialog.borrow().is_none() {
+            self.schedule_release();
+        }
+    }
+
     fn dismiss_active_auth_dialog(self: &Rc<Self>) {
         let dlg = self.active_auth_dialog.borrow_mut().take();
         if let Some(dlg) = dlg {
             self.active_auth_session.set(None);
             dlg.force_close_without_cancel();
-            let next = self.state.borrow_mut().pending_auth_prompts.pop_front();
-            if let Some(req) = next {
-                self.present_auth_prompt(req);
-            }
+            self.schedule_next_auth_prompt();
         }
     }
 
@@ -556,6 +602,7 @@ impl MainController {
         let tx = self.helper_tx.clone();
         let tx_cancel = self.helper_tx.clone();
         let c_save = Rc::clone(self);
+        let c_closed = Rc::downgrade(self);
         let dlg = present_auth_dialog(
             &self.view().window,
             req,
@@ -574,6 +621,11 @@ impl MainController {
             }),
             Rc::new(move || {
                 let _ = tx_cancel.try_send(HelperCommand::DisconnectSession(session_id));
+            }),
+            Rc::new(move |dlg| {
+                if let Some(c) = c_closed.upgrade() {
+                    c.on_auth_dialog_closed(dlg);
+                }
             }),
         );
         *self.active_auth_dialog.borrow_mut() = Some(dlg);
@@ -635,6 +687,7 @@ impl MainController {
         let c_open = Rc::clone(self);
         let c_copied = Rc::clone(self);
         let c_cancel = Rc::clone(self);
+        let c_closed = Rc::downgrade(self);
         let dlg = present_web_auth_dialog(
             &self.view().window,
             &url,
@@ -644,6 +697,11 @@ impl MainController {
                 let _ = c_cancel
                     .helper_tx
                     .try_send(HelperCommand::DisconnectSession(session_id));
+            }),
+            Rc::new(move |dlg| {
+                if let Some(c) = c_closed.upgrade() {
+                    c.on_web_auth_dialog_closed(dlg);
+                }
             }),
         );
         *self.active_web_auth_dialog.borrow_mut() = Some(dlg);

@@ -7,7 +7,7 @@ use cat_vpn_core::{
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -431,13 +431,18 @@ impl SettingsPage {
             .build();
         {
             let dlg = dialog.downgrade();
+            let closed = Rc::new(Cell::new(false));
+            let closed_btn = Rc::clone(&closed);
             close_btn.connect_clicked(move |_| {
                 if let Some(dlg) = dlg.upgrade() {
-                    dlg.force_close();
+                    if !closed_btn.replace(true) {
+                        dlg.force_close();
+                    }
                 }
             });
             let slot = Rc::downgrade(&self.progress_dlg);
             dialog.connect_closed(move |dialog| {
+                closed.set(true);
                 if let Some(slot) = slot.upgrade() {
                     slot.borrow_mut().take_if(|w| w.dialog == *dialog);
                 }
