@@ -36,189 +36,9 @@ impl WindowUi {
         });
 
         let toast_overlay = adw::ToastOverlay::new();
-        let nav_view = adw::NavigationView::new();
-        let split_view = adw::OverlaySplitView::builder()
-            .collapsed(true)
-            .show_sidebar(false)
-            .pin_sidebar(false)
-            .enable_hide_gesture(true)
-            .enable_show_gesture(true)
-            .min_sidebar_width(tokens::SIDEBAR_MIN_WIDTH)
-            .max_sidebar_width(tokens::SIDEBAR_MAX_WIDTH)
-            .content(&nav_view)
-            .build();
-        toast_overlay.set_child(Some(&split_view));
         window.set_child(Some(&toast_overlay));
-
-        let weak = Rc::downgrade(ctrl);
-        let weak_import = weak.clone();
-        let weak_add = weak.clone();
-        let weak_logs = weak.clone();
-        let weak_settings = weak.clone();
-        let weak_about = weak.clone();
-        let weak_details = weak.clone();
-        let weak_connect = weak.clone();
-        let weak_disconnect = weak.clone();
-        let weak_edit = weak.clone();
-        let weak_auto_connect = weak.clone();
-        let weak_dup = weak.clone();
-        let weak_del = weak.clone();
-        let sv_toggle = split_view.downgrade();
-
-        let main_page = MainPage::new(
-            MainPageCallbacks {
-                on_open_drawer: Rc::new(move || {
-                    let Some(sv_toggle) = sv_toggle.upgrade() else {
-                        return;
-                    };
-                    let shown = sv_toggle.shows_sidebar();
-                    sv_toggle.set_show_sidebar(!shown);
-                }),
-                on_import_profile: Rc::new(move || {
-                    if let Some(c) = weak_import.upgrade() {
-                        c.prompt_import_profile();
-                    }
-                }),
-                on_add_manual: Rc::new(move || {
-                    if let Some(c) = weak_add.upgrade() {
-                        c.open_profile_form(None);
-                    }
-                }),
-                on_open_logs: Rc::new(move || {
-                    if let Some(c) = weak_logs.upgrade() {
-                        c.open_logs();
-                    }
-                }),
-                on_open_settings: Rc::new(move || {
-                    if let Some(c) = weak_settings.upgrade() {
-                        c.open_settings();
-                    }
-                }),
-                on_open_about: Rc::new(move || {
-                    if let Some(c) = weak_about.upgrade() {
-                        c.open_about();
-                    }
-                }),
-                on_toggle_details: Rc::new(move |id| {
-                    if let Some(c) = weak_details.upgrade() {
-                        c.toggle_details(id);
-                    }
-                }),
-                on_connect_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_connect.upgrade() {
-                        c.connect_profile(id);
-                    }
-                }),
-                on_disconnect_session: Rc::new(move |session_id| {
-                    if let Some(c) = weak_disconnect.upgrade() {
-                        let _ = c
-                            .helper_tx
-                            .try_send(HelperCommand::DisconnectSession(session_id));
-                    }
-                }),
-                on_edit_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_edit.upgrade() {
-                        c.edit_profile(id);
-                    }
-                }),
-                on_toggle_auto_connect: Rc::new(move |id| {
-                    if let Some(c) = weak_auto_connect.upgrade() {
-                        c.toggle_auto_connect(id);
-                    }
-                }),
-                on_duplicate_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_dup.upgrade() {
-                        c.duplicate_profile(id);
-                    }
-                }),
-                on_delete_profile: Rc::new(move |id| {
-                    if let Some(c) = weak_del.upgrade() {
-                        c.confirm_delete_profile(id);
-                    }
-                }),
-            },
-            ctrl.history.clone(),
-        );
-        main_page.bind_window_actions(&window);
-
-        let sv_close = split_view.downgrade();
-        let weak_d_home = weak.clone();
-        let weak_d_logs = weak.clone();
-        let weak_d_settings = weak.clone();
-        let weak_d_about = weak.clone();
-        let weak_d_import = weak.clone();
-        let weak_d_add = weak.clone();
-        let nav_drawer = NavDrawer::new(NavDrawerCallbacks {
-            on_close: Rc::new(move || {
-                if let Some(split) = sv_close.upgrade() {
-                    split.set_show_sidebar(false);
-                }
-            }),
-            on_go_home: Rc::new(move || {
-                if let Some(c) = weak_d_home.upgrade() {
-                    c.go_home();
-                }
-            }),
-            on_open_logs: Rc::new(move || {
-                if let Some(c) = weak_d_logs.upgrade() {
-                    c.open_logs();
-                }
-            }),
-            on_open_settings: Rc::new(move || {
-                if let Some(c) = weak_d_settings.upgrade() {
-                    c.open_settings();
-                }
-            }),
-            on_open_about: Rc::new(move || {
-                if let Some(c) = weak_d_about.upgrade() {
-                    c.open_about();
-                }
-            }),
-            on_import_profile: Rc::new(move || {
-                if let Some(c) = weak_d_import.upgrade() {
-                    c.prompt_import_profile();
-                }
-            }),
-            on_add_manual: Rc::new(move || {
-                if let Some(c) = weak_d_add.upgrade() {
-                    c.open_profile_form(None);
-                }
-            }),
-        });
-        split_view.set_sidebar(Some(nav_drawer.widget()));
-
-        nav_view.push(&main_page.page);
-        let drawer_for_nav = nav_drawer.clone();
-        let weak_nav = weak.clone();
-        nav_view.connect_visible_page_notify(move |nv| {
-            if let Some(tag) = nv.visible_page().and_then(|p| p.tag()) {
-                drawer_for_nav.set_active_tag(tag.as_str());
-            }
-            if let Some(controller) = weak_nav.upgrade() {
-                if !controller
-                    .ui
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|ui| ui.nav_view == *nv)
-                {
-                    return;
-                }
-                controller.refresh_visible_page();
-                controller.sync_uptime_timer();
-            }
-        });
-
-        nav_view.connect_popped(move |nav, page| {
-            let Some(ctrl) = weak.upgrade() else {
-                return;
-            };
-            if let Some(ui) = ctrl.ui.borrow().as_ref().filter(|ui| ui.nav_view == *nav) {
-                ui.logs.borrow_mut().take_if(|logs| logs.page == *page);
-                ui.settings
-                    .borrow_mut()
-                    .take_if(|settings| settings.page == *page && !settings.has_progress_dialog());
-            };
-        });
+        let (split_view, nav_drawer, nav_view, main_page) =
+            Self::build_content(ctrl, &window, &toast_overlay);
 
         {
             let quit_act = gio::SimpleAction::new("quit", None);
@@ -369,6 +189,220 @@ impl WindowUi {
             settings: RefCell::default(),
             file_dialogs: Cell::new(0),
         }
+    }
+
+    pub fn rebuild(old: &Self, ctrl: &Rc<MainController>) -> Self {
+        let window = old.window.clone();
+        let toast_overlay = old.toast_overlay.clone();
+        let (split_view, nav_drawer, nav_view, main_page) =
+            Self::build_content(ctrl, &window, &toast_overlay);
+        Self {
+            window,
+            toast_overlay,
+            split_view,
+            nav_drawer,
+            nav_view,
+            main_page,
+            logs: RefCell::default(),
+            settings: RefCell::default(),
+            file_dialogs: Cell::new(old.file_dialogs.get()),
+        }
+    }
+
+    fn build_content(
+        ctrl: &Rc<MainController>,
+        window: &gtk4::ApplicationWindow,
+        toast_overlay: &adw::ToastOverlay,
+    ) -> (
+        adw::OverlaySplitView,
+        NavDrawer,
+        adw::NavigationView,
+        MainPage,
+    ) {
+        let nav_view = adw::NavigationView::new();
+        let split_view = adw::OverlaySplitView::builder()
+            .collapsed(true)
+            .show_sidebar(false)
+            .pin_sidebar(false)
+            .enable_hide_gesture(true)
+            .enable_show_gesture(true)
+            .min_sidebar_width(tokens::SIDEBAR_MIN_WIDTH)
+            .max_sidebar_width(tokens::SIDEBAR_MAX_WIDTH)
+            .content(&nav_view)
+            .build();
+        toast_overlay.set_child(Some(&split_view));
+
+        let weak = Rc::downgrade(ctrl);
+        let weak_import = weak.clone();
+        let weak_add = weak.clone();
+        let weak_logs = weak.clone();
+        let weak_settings = weak.clone();
+        let weak_about = weak.clone();
+        let weak_details = weak.clone();
+        let weak_connect = weak.clone();
+        let weak_disconnect = weak.clone();
+        let weak_edit = weak.clone();
+        let weak_auto_connect = weak.clone();
+        let weak_dup = weak.clone();
+        let weak_del = weak.clone();
+        let sv_toggle = split_view.downgrade();
+
+        let main_page = MainPage::new(
+            MainPageCallbacks {
+                on_open_drawer: Rc::new(move || {
+                    let Some(sv_toggle) = sv_toggle.upgrade() else {
+                        return;
+                    };
+                    let shown = sv_toggle.shows_sidebar();
+                    sv_toggle.set_show_sidebar(!shown);
+                }),
+                on_import_profile: Rc::new(move || {
+                    if let Some(c) = weak_import.upgrade() {
+                        c.prompt_import_profile();
+                    }
+                }),
+                on_add_manual: Rc::new(move || {
+                    if let Some(c) = weak_add.upgrade() {
+                        c.open_profile_form(None);
+                    }
+                }),
+                on_open_logs: Rc::new(move || {
+                    if let Some(c) = weak_logs.upgrade() {
+                        c.open_logs();
+                    }
+                }),
+                on_open_settings: Rc::new(move || {
+                    if let Some(c) = weak_settings.upgrade() {
+                        c.open_settings();
+                    }
+                }),
+                on_open_about: Rc::new(move || {
+                    if let Some(c) = weak_about.upgrade() {
+                        c.open_about();
+                    }
+                }),
+                on_toggle_details: Rc::new(move |id| {
+                    if let Some(c) = weak_details.upgrade() {
+                        c.toggle_details(id);
+                    }
+                }),
+                on_connect_profile: Rc::new(move |id| {
+                    if let Some(c) = weak_connect.upgrade() {
+                        c.connect_profile(id);
+                    }
+                }),
+                on_disconnect_session: Rc::new(move |session_id| {
+                    if let Some(c) = weak_disconnect.upgrade() {
+                        let _ = c
+                            .helper_tx
+                            .try_send(HelperCommand::DisconnectSession(session_id));
+                    }
+                }),
+                on_edit_profile: Rc::new(move |id| {
+                    if let Some(c) = weak_edit.upgrade() {
+                        c.edit_profile(id);
+                    }
+                }),
+                on_toggle_auto_connect: Rc::new(move |id| {
+                    if let Some(c) = weak_auto_connect.upgrade() {
+                        c.toggle_auto_connect(id);
+                    }
+                }),
+                on_duplicate_profile: Rc::new(move |id| {
+                    if let Some(c) = weak_dup.upgrade() {
+                        c.duplicate_profile(id);
+                    }
+                }),
+                on_delete_profile: Rc::new(move |id| {
+                    if let Some(c) = weak_del.upgrade() {
+                        c.confirm_delete_profile(id);
+                    }
+                }),
+            },
+            ctrl.history.clone(),
+        );
+        main_page.bind_window_actions(window);
+
+        let sv_close = split_view.downgrade();
+        let weak_d_home = weak.clone();
+        let weak_d_logs = weak.clone();
+        let weak_d_settings = weak.clone();
+        let weak_d_about = weak.clone();
+        let weak_d_import = weak.clone();
+        let weak_d_add = weak.clone();
+        let nav_drawer = NavDrawer::new(NavDrawerCallbacks {
+            on_close: Rc::new(move || {
+                if let Some(split) = sv_close.upgrade() {
+                    split.set_show_sidebar(false);
+                }
+            }),
+            on_go_home: Rc::new(move || {
+                if let Some(c) = weak_d_home.upgrade() {
+                    c.go_home();
+                }
+            }),
+            on_open_logs: Rc::new(move || {
+                if let Some(c) = weak_d_logs.upgrade() {
+                    c.open_logs();
+                }
+            }),
+            on_open_settings: Rc::new(move || {
+                if let Some(c) = weak_d_settings.upgrade() {
+                    c.open_settings();
+                }
+            }),
+            on_open_about: Rc::new(move || {
+                if let Some(c) = weak_d_about.upgrade() {
+                    c.open_about();
+                }
+            }),
+            on_import_profile: Rc::new(move || {
+                if let Some(c) = weak_d_import.upgrade() {
+                    c.prompt_import_profile();
+                }
+            }),
+            on_add_manual: Rc::new(move || {
+                if let Some(c) = weak_d_add.upgrade() {
+                    c.open_profile_form(None);
+                }
+            }),
+        });
+        split_view.set_sidebar(Some(nav_drawer.widget()));
+
+        nav_view.push(&main_page.page);
+        let drawer_for_nav = nav_drawer.clone();
+        let weak_nav = weak.clone();
+        nav_view.connect_visible_page_notify(move |nv| {
+            if let Some(tag) = nv.visible_page().and_then(|p| p.tag()) {
+                drawer_for_nav.set_active_tag(tag.as_str());
+            }
+            if let Some(controller) = weak_nav.upgrade() {
+                if !controller
+                    .ui
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|ui| ui.nav_view == *nv)
+                {
+                    return;
+                }
+                controller.refresh_visible_page();
+                controller.sync_uptime_timer();
+            }
+        });
+
+        nav_view.connect_popped(move |nav, page| {
+            let Some(ctrl) = weak.upgrade() else {
+                return;
+            };
+            if let Some(ui) = ctrl.ui.borrow().as_ref().filter(|ui| ui.nav_view == *nav) {
+                ui.logs.borrow_mut().take_if(|logs| logs.page == *page);
+                ui.settings
+                    .borrow_mut()
+                    .take_if(|settings| settings.page == *page && !settings.has_progress_dialog());
+            };
+        });
+
+        (split_view, nav_drawer, nav_view, main_page)
     }
 
     pub fn can_release(&self) -> bool {

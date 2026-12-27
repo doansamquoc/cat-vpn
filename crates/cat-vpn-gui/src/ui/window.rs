@@ -5,7 +5,7 @@ mod view;
 use crate::dbus_client::{HelperCommand, HelperEvent};
 use crate::desktop_theme::{detect_initial_theme_fast, DesktopTheme};
 use crate::global_menu::{GlobalMenuCommand, GlobalMenuHandle};
-use crate::i18n::{tr, trf};
+use crate::i18n::{self, tr, trf};
 use crate::secrets::{
     delete_all_profile_secrets, load_profile_secrets, store_profile_secrets, store_secret,
     KIND_KEY_PASSPHRASE, KIND_PASSWORD,
@@ -20,8 +20,8 @@ use crate::ui::profile_form::build_profile_form_page;
 use crate::ui::settings_page::{apply_theme, EngineActionCallbacks, SettingsPage};
 use cat_vpn_core::{
     import_profile_file, now_epoch_secs, validate_auth_url, AppSettings, AuthMode, AuthPromptKind,
-    AuthPromptRequest, ConnectRequest, ConnectionState, LogEntry, ProfileSource, ProfileStore,
-    StatusSnapshot, VpnProfile, VpnProtocol,
+    AuthPromptRequest, ConnectRequest, ConnectionState, EngineStatusInfo, LogEntry, ProfileSource,
+    ProfileStore, StatusSnapshot, VpnProfile, VpnProtocol,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -49,6 +49,7 @@ struct ControllerState {
     logs: VecDeque<LogEntry>,
     uptime_timer: Option<glib::SourceId>,
     pending_auth_prompts: VecDeque<AuthPromptRequest>,
+    engines: Option<Vec<EngineStatusInfo>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -77,6 +78,7 @@ pub struct MainController {
     active_web_auth_session: Cell<Option<u64>>,
     active_auth_dialog: RefCell<Option<ActiveAuthDialog>>,
     active_auth_session: Cell<Option<u64>>,
+    language_rebuild_pending: Cell<bool>,
 }
 
 impl MainController {
@@ -109,6 +111,7 @@ impl MainController {
             logs: VecDeque::new(),
             uptime_timer: None,
             pending_auth_prompts: VecDeque::new(),
+            engines: None,
         });
 
         let ctrl = Rc::new(Self {
@@ -127,6 +130,7 @@ impl MainController {
             active_web_auth_session: Cell::new(None),
             active_auth_dialog: RefCell::default(),
             active_auth_session: Cell::new(None),
+            language_rebuild_pending: Cell::new(false),
         });
 
         // Listen to D-Bus Helper Events on GTK main loop
@@ -810,6 +814,7 @@ impl MainController {
                 }
             }
             HelperEvent::EnginesLoaded(engines) => {
+                self.state.borrow_mut().engines = Some(engines.clone());
                 if let Some(sp) = self
                     .ui
                     .borrow()
@@ -1411,39 +1416,35 @@ impl MainController {
         });
     }
 
-    fn open_settings(self: &Rc<Self>) {
-        self.view().split_view.set_show_sidebar(false);
-        if self
-            .view()
-            .nav_view
-            .visible_page()
-            .and_then(|p| p.tag())
-            .as_deref()
-            == Some("settings")
-        {
-            return;
-        }
-        self.view().nav_view.pop_to_tag("main");
-
-        let current = self.state.borrow().settings.clone();
+    fn build_settings_page(self: &Rc<Self>) -> Rc<SettingsPage> {
+        let (current, cached_engines) = {
+            let st = self.state.borrow();
+            (st.settings.clone(), st.engines.clone())
+        };
         let c_save = Rc::downgrade(self);
         let tx_refresh = self.helper_tx.clone();
         let tx_install = self.helper_tx.clone();
         let tx_repair = self.helper_tx.clone();
         let tx_uninstall = self.helper_tx.clone();
 
-        let sp = SettingsPage::new(
+        let sp = Rc::new(SettingsPage::new(
             &self.view().window,
             current,
             Rc::new(move |new_settings| {
                 let Some(c_save) = c_save.upgrade() else {
                     return;
                 };
-                let mut st = c_save.state.borrow_mut();
-                st.settings = new_settings;
-                apply_theme(st.settings.theme, Some(&st.desktop_theme));
-                if let Err(e) = st.store.save_settings(&st.settings) {
-                    warn!("Failed to save settings: {e}");
+                let lang_changed = i18n::set_language(new_settings.language.as_deref());
+                {
+                    let mut st = c_save.state.borrow_mut();
+                    st.settings = new_settings;
+                    apply_theme(st.settings.theme, Some(&st.desktop_theme));
+                    if let Err(e) = st.store.save_settings(&st.settings) {
+                        warn!("Failed to save settings: {e}");
+                    }
+                }
+                if lang_changed {
+                    c_save.schedule_language_refresh();
                 }
             }),
             EngineActionCallbacks {
@@ -1460,9 +1461,86 @@ impl MainController {
                     let _ = tx_uninstall.try_send(HelperCommand::UninstallEngine(id));
                 }),
             },
-        );
+        ));
+        if let Some(engines) = cached_engines.as_deref() {
+            sp.update_engines(engines);
+        }
+        sp
+    }
+
+    fn schedule_language_refresh(self: &Rc<Self>) {
+        if self.language_rebuild_pending.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(ctrl) = weak.upgrade() {
+                ctrl.language_rebuild_pending.set(false);
+                ctrl.apply_language_change();
+            }
+        });
+    }
+
+    fn apply_language_change(self: &Rc<Self>) {
+        if self.app.menubar().is_some() {
+            crate::app::setup_gtk_menubar_fallback(&self.app);
+        }
+
+        let old_ui = self.ui.borrow().clone();
+        if let Some(old_ui) = old_ui {
+            let has_progress = old_ui
+                .settings
+                .borrow()
+                .as_ref()
+                .is_some_and(|sp| sp.has_progress_dialog());
+            if !has_progress {
+                let current_tag = old_ui
+                    .nav_view
+                    .visible_page()
+                    .and_then(|p| p.tag())
+                    .map(|t| t.to_string());
+                let new_ui = Rc::new(WindowUi::rebuild(&old_ui, self));
+                self.ui.replace(Some(new_ui));
+                self.refresh_ui();
+                match current_tag.as_deref() {
+                    Some("settings") => {
+                        let sp = self.build_settings_page();
+                        let ui = self.view();
+                        ui.settings.replace(Some(sp.clone()));
+                        ui.nav_view
+                            .replace(&[ui.main_page.page.clone(), sp.page.clone()]);
+                        ui.nav_drawer.set_active_tag("settings");
+                    }
+                    Some("logs") => {
+                        self.open_logs();
+                    }
+                    _ => {}
+                }
+                self.refresh_visible_page();
+                self.sync_uptime_timer();
+            }
+        }
+
+        self.sync_tray();
+    }
+
+    fn open_settings(self: &Rc<Self>) {
+        self.view().split_view.set_show_sidebar(false);
+        if self
+            .view()
+            .nav_view
+            .visible_page()
+            .and_then(|p| p.tag())
+            .as_deref()
+            == Some("settings")
+        {
+            return;
+        }
+        self.view().nav_view.pop_to_tag("main");
+
+        let sp = self.build_settings_page();
         let nav_page = sp.page.clone();
-        self.view().settings.replace(Some(Rc::new(sp)));
+        self.view().settings.replace(Some(sp));
         self.view().nav_view.push(&nav_page);
         let _ = self.helper_tx.try_send(HelperCommand::ListEngines);
     }

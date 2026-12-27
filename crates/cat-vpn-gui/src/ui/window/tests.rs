@@ -151,6 +151,7 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
         })
         .collect();
     ctrl.handle_helper_event(HelperEvent::EnginesLoaded(engines));
+    let window_before = ctrl.view().window.clone();
     let language_row = tracked_widgets(ctrl.view().nav_view.visible_page().unwrap().upcast_ref())
         .into_iter()
         .filter_map(|widget| widget.upgrade()?.downcast::<adw::ComboRow>().ok())
@@ -158,6 +159,10 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
         .unwrap();
     assert_eq!(language_row.selected(), 0);
     language_row.set_selected(1);
+    drop(language_row);
+    settle();
+    assert_eq!(ctrl.view().window, window_before);
+    drop(window_before);
     assert_eq!(
         ctrl.state
             .borrow()
@@ -168,6 +173,12 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
             .as_deref(),
         Some("vi")
     );
+    let language_row = tracked_widgets(ctrl.view().nav_view.visible_page().unwrap().upcast_ref())
+        .into_iter()
+        .filter_map(|widget| widget.upgrade()?.downcast::<adw::ComboRow>().ok())
+        .find(|row| row.title() == "Ngôn ngữ")
+        .unwrap();
+    assert_eq!(language_row.selected(), 1);
     drop(language_row);
     let old_settings = ctrl
         .view()
@@ -186,9 +197,18 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
     let language_row = tracked_widgets(ctrl.view().nav_view.visible_page().unwrap().upcast_ref())
         .into_iter()
         .filter_map(|widget| widget.upgrade()?.downcast::<adw::ComboRow>().ok())
-        .find(|row| row.title() == "Language")
+        .find(|row| row.title() == "Ngôn ngữ")
         .unwrap();
     assert_eq!(language_row.selected(), 1);
+    language_row.set_selected(0);
+    drop(language_row);
+    settle();
+    let language_row = tracked_widgets(ctrl.view().nav_view.visible_page().unwrap().upcast_ref())
+        .into_iter()
+        .filter_map(|widget| widget.upgrade()?.downcast::<adw::ComboRow>().ok())
+        .find(|row| row.title() == "Language")
+        .unwrap();
+    assert_eq!(language_row.selected(), 0);
     drop(language_row);
     assert!(matches!(
         commands.try_recv(),

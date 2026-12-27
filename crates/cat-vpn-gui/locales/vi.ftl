@@ -81,7 +81,6 @@ auth-sso-short = Web SSO
 # Cài đặt và quản lý gói
 appearance = Giao diện
 language = Ngôn ngữ
-language-restart = Thoát và mở lại Cat VPN để áp dụng ngôn ngữ.
 color-scheme = Chế độ màu
 follow-system = Theo hệ thống
 light = Sáng

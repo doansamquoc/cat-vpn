@@ -81,7 +81,6 @@ auth-sso-short = WEB_AUTH/SAML
 # Settings and package management
 appearance = Appearance
 language = Language
-language-restart = Quit and reopen Cat VPN to apply the language.
 color-scheme = Color Scheme
 follow-system = Follow System
 light = Light

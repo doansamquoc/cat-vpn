@@ -1,4 +1,5 @@
 use fluent_bundle::{concurrent::FluentBundle, FluentArgs, FluentResource};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 pub static LANGUAGES: [Language; 2] = [
@@ -39,18 +40,47 @@ impl Language {
     }
 }
 
-static ACTIVE: OnceLock<&'static FluentBundle<FluentResource>> = OnceLock::new();
+struct LocaleState(AtomicUsize);
 
-fn catalog(locale: Option<&str>) -> &'static FluentBundle<FluentResource> {
-    LANGUAGES
-        .iter()
-        .find(|language| Some(language.code) == locale)
-        .unwrap_or(&LANGUAGES[0])
-        .bundle()
+impl LocaleState {
+    const fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+
+    fn index_for(locale: Option<&str>) -> usize {
+        LANGUAGES
+            .iter()
+            .position(|language| Some(language.code) == locale)
+            .unwrap_or(0)
+    }
+
+    fn set(&self, locale: Option<&str>) -> bool {
+        let next = Self::index_for(locale);
+        self.0.swap(next, Ordering::Relaxed) != next
+    }
+
+    fn current(&self) -> &'static Language {
+        let idx = self.0.load(Ordering::Relaxed);
+        LANGUAGES.get(idx).unwrap_or(&LANGUAGES[0])
+    }
+
+    fn translate(&self, id: &str, args: Option<&FluentArgs<'_>>) -> String {
+        format_message(self.current().bundle(), id, args)
+    }
 }
 
+static ACTIVE: LocaleState = LocaleState::new();
+
 pub fn init(locale: Option<&str>) {
-    ACTIVE.get_or_init(|| catalog(locale));
+    let _ = set_language(locale);
+}
+
+pub fn set_language(locale: Option<&str>) -> bool {
+    ACTIVE.set(locale)
+}
+
+pub fn current_language_code() -> &'static str {
+    ACTIVE.current().code
 }
 
 pub fn tr(id: &str) -> String {
@@ -58,8 +88,7 @@ pub fn tr(id: &str) -> String {
 }
 
 pub fn translate(id: &str, args: Option<&FluentArgs<'_>>) -> String {
-    let active = *ACTIVE.get_or_init(|| catalog(None));
-    format_message(active, id, args)
+    ACTIVE.translate(id, args)
 }
 
 fn format_message(
@@ -110,16 +139,27 @@ mod tests {
 
     #[test]
     fn formats_vietnamese_arguments_and_falls_back_to_english() {
+        let state = LocaleState::new();
+        assert_eq!(state.current().code, "en");
+        assert!(!state.set(Some("en")));
+        assert!(state.set(Some("vi")));
+        assert_eq!(state.current().code, "vi");
+        assert!(!state.set(Some("vi")));
+
         let mut args = FluentArgs::new();
         args.set("count", 2);
         assert_eq!(
-            format_message(catalog(Some("vi")), "connected-count", Some(&args)),
+            state.translate("connected-count", Some(&args)),
             "2 VPN đã kết nối"
         );
+
+        assert!(state.set(Some("unknown")));
+        assert_eq!(state.current().code, "en");
         assert_eq!(
-            format_message(catalog(Some("unknown")), "connected-count", Some(&args)),
+            state.translate("connected-count", Some(&args)),
             "2 connected"
         );
+
         let incomplete = Language::new("vi", "", "dummy = Thử");
         assert_eq!(
             format_message(incomplete.bundle(), "settings", None),

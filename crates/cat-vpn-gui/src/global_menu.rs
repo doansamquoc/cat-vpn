@@ -62,6 +62,25 @@ struct MenuSnapshot {
     revision: u32,
     state: ConnectionState,
     profiles: Vec<TrayProfileItem>,
+    language: &'static str,
+}
+
+impl MenuSnapshot {
+    fn apply(
+        &mut self,
+        state: ConnectionState,
+        profiles: Vec<TrayProfileItem>,
+        language: &'static str,
+    ) -> Option<u32> {
+        if self.state == state && self.profiles == profiles && self.language == language {
+            return None;
+        }
+        self.revision = self.revision.wrapping_add(1).max(1);
+        self.state = state;
+        self.profiles = profiles;
+        self.language = language;
+        Some(self.revision)
+    }
 }
 
 pub struct GlobalMenuServer {
@@ -78,15 +97,13 @@ pub struct GlobalMenuHandle {
 
 impl GlobalMenuHandle {
     pub async fn update(&self, state: ConnectionState, profiles: Vec<TrayProfileItem>) {
+        let language = crate::i18n::current_language_code();
         let rev = {
             let mut st = self.snapshot.lock().await;
-            if st.state == state && st.profiles == profiles {
+            let Some(rev) = st.apply(state, profiles, language) else {
                 return;
-            }
-            st.revision = st.revision.wrapping_add(1).max(1);
-            st.state = state;
-            st.profiles = profiles;
-            st.revision
+            };
+            rev
         };
         if let Ok(ctxt) = SignalContext::new(&self.conn, MENU_OBJECT_PATH) {
             let _ = GlobalMenuServer::layout_updated(&ctxt, rev, ID_ROOT).await;
@@ -150,6 +167,7 @@ pub async fn start_global_menu(
         revision: 1,
         state: ConnectionState::Disconnected,
         profiles: Vec::new(),
+        language: crate::i18n::current_language_code(),
     }));
     let registered_xid = Arc::new(Mutex::new(None));
 
@@ -681,5 +699,27 @@ mod tests {
         for child in &wire.2 {
             assert_eq!(child.value_signature(), "(ia{sv}av)");
         }
+    }
+
+    #[test]
+    fn snapshot_bumps_revision_when_language_changes() {
+        let mut snapshot = MenuSnapshot {
+            revision: 1,
+            state: ConnectionState::Disconnected,
+            profiles: Vec::new(),
+            language: "en",
+        };
+        assert_eq!(
+            snapshot.apply(ConnectionState::Disconnected, Vec::new(), "en"),
+            None
+        );
+        assert_eq!(
+            snapshot.apply(ConnectionState::Disconnected, Vec::new(), "vi"),
+            Some(2)
+        );
+        assert_eq!(
+            snapshot.apply(ConnectionState::Disconnected, Vec::new(), "vi"),
+            None
+        );
     }
 }

@@ -132,7 +132,7 @@ fn setup_accels(app: &adw::Application) {
     app.set_accels_for_action("win.quit", &["<Primary>q"]);
 }
 
-fn setup_gtk_menubar_fallback(app: &adw::Application) {
+pub(crate) fn setup_gtk_menubar_fallback(app: &adw::Application) {
     let menubar = gio::Menu::new();
 
     let file_menu = gio::Menu::new();

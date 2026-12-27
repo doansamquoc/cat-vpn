@@ -69,7 +69,6 @@ impl SettingsPage {
         let language_model = gtk4::StringList::new(&language_names);
         let language_row = adw::ComboRow::builder()
             .title(tr("language"))
-            .subtitle(tr("language-restart"))
             .model(&language_model)
             .selected(
                 LANGUAGES
