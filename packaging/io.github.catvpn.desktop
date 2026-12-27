@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Cat VPN
-Comment=Lightweight OpenVPN client with WEB_AUTH/SAML and OTP support
+Comment=Lightweight VPN client for OpenVPN and WireGuard
+Comment[vi]=Ứng dụng VPN nhẹ cho OpenVPN và WireGuard
 Exec=cat-vpn
 Icon=io.github.catvpn
 Terminal=false

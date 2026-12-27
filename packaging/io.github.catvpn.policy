@@ -6,7 +6,9 @@
   <vendor>Cat VPN</vendor>
   <action id="io.github.catvpn.manage">
     <description>Manage Cat VPN connections</description>
+    <description xml:lang="vi">Quản lý kết nối Cat VPN</description>
     <message>Authentication is required to connect or disconnect Cat VPN</message>
+    <message xml:lang="vi">Cần xác thực để kết nối hoặc ngắt kết nối Cat VPN</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
