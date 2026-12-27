@@ -12,6 +12,7 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 - Manage multiple VPN profiles, connect several OpenVPN or WireGuard profiles at the same time, and control each session from the main window or system tray.
 - OpenVPN authentication with username and password, client certificates, one-time passwords (OTP), and browser-based WEB_AUTH/SAML sign-in, including AWS Client VPN flows.
 - Live connection status, VPN IP, connection duration, traffic totals, and download/upload speed charts.
+- English and Vietnamese interface languages, including the tray menu and connection notifications.
 - Connection logs with copy, export, and clear actions. Logs are prefixed with the profile and session ID, and credentials, auth tokens, and sign-in URLs are redacted automatically.
 - VPN engine management with package installation, repair, and removal through system authorization.
 - System, light, and dark appearance options, with native window decoration and global menu integration on supported desktops.
@@ -40,7 +41,7 @@ Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, 
 ### Ubuntu / Debian
 
 ```sh
-sudo apt install ./dist/cat-vpn_0.1.2~beta.202612271304-1_amd64.deb
+sudo apt install ./dist/cat-vpn_0.1.2~beta.202612271420-1_amd64.deb
 ```
 
 ### Fedora
@@ -74,6 +75,14 @@ The dashboard header shows a different tip every five seconds. When a VPN connec
 Only one full-tunnel session can be active at a time. Connecting a second full-tunnel profile is rejected, while split-tunnel profiles can run alongside it. WireGuard sessions use per-session interfaces, routing tables, and firewall marks; OpenVPN sessions run separate management sockets. If the VPN server halts a session (for example, another login with the same user replaced it), Cat VPN reports the reason and does not auto-reconnect that session.
 
 Open **Settings** to manage the installed VPN engines, appearance, notifications, and startup behavior.
+
+### Display language
+
+In **Settings → Appearance → Language**, choose **English** or **Tiếng Việt**. Quit and reopen Cat VPN to apply the change; quitting ends active VPN sessions. Closing to the tray does not restart the app. English is the default for existing installations.
+
+Trong **Cài đặt → Giao diện → Ngôn ngữ**, chọn **Tiếng Việt** hoặc **English**, sau đó thoát hẳn và mở lại Cat VPN.
+
+Cat VPN translates its About dialog and its file-dialog titles and confirmation buttons. The system file picker's own controls and PolicyKit prompts follow the desktop language. The MIT license and VPN, engine, and package diagnostics keep their original text.
 
 ### System tray
 
@@ -160,6 +169,12 @@ GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- \
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for contributor guidelines, testing conventions, and packaging workflow.
+
+### Adding a language
+
+UI translations use [Fluent](https://projectfluent.org/) and are embedded in the app binary. Add a locale file to [`crates/cat-vpn-gui/locales/`](crates/cat-vpn-gui/locales/) and register its language tag, native display name, and catalog in [`i18n.rs`](crates/cat-vpn-gui/src/i18n.rs). `en.ftl` is the English reference and runtime fallback. Keep message IDs and variable names stable; translate complete phrases so each language can place names and numbers naturally.
+
+Use `tr("message-id")` for UI text and `trf!("message-id", name = value)` for messages with arguments. Run `cargo test --workspace` to check catalog coverage, then verify the language selector, profile forms, dashboard, tray, and notifications. Launcher and PolicyKit translations follow the desktop locale and live in `packaging/`.
 
 ## License
 

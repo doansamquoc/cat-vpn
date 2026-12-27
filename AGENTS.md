@@ -41,6 +41,8 @@ The OpenVPN backend must not auto-reconnect when the server halts a session (`Ha
 
 Keep background work event-driven. Update tray and global menu state only when it changes, suspend invisible UI updates, and bound log and chart history. Count only `Connected` sessions in the dashboard and tray. Run the dashboard tip rotation only while its widget is mapped, and send connection notifications on state transitions.
 
+Localize app-owned UI text through `crates/cat-vpn-gui/src/i18n.rs` and the Fluent catalogs in `crates/cat-vpn-gui/locales/`. Keep message IDs and variable names stable, use named arguments for dynamic sentences, and keep VPN/backend diagnostics and serialized values independent of UI language. Use `ui/about_dialog.rs` rather than `adw::AboutDialog`, whose labels follow the desktop locale instead of the app language.
+
 ## Security and Contributions
 
 Preserve the GUI/helper privilege boundary and validate untrusted VPN configuration. Keep credentials, private keys, and sensitive logs out of commits. Helper log output, session errors, and exported logs must redact management credentials, `WEB_AUTH`/`OPEN_URL` values, SAML `RelayState` values, and `auth-token-user`/`auth-token` values. The `logs/` directory is untracked and can contain sensitive test output; never commit it. Use short imperative commit subjects, describe PR changes and test results, and include screenshots for visible UI changes. See [README.md](README.md) for installation and usage instructions.
