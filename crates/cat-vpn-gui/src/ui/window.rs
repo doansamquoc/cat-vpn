@@ -654,6 +654,11 @@ impl MainController {
                     continue;
                 }
                 match snap.state {
+                    ConnectionState::Connecting => {
+                        let name = snap.profile_name.as_deref().unwrap_or("VPN");
+                        let body = format!("Connecting to {name}…");
+                        notifications.push(("Cat VPN Connecting", body));
+                    }
                     ConnectionState::Connected => {
                         let name = snap.profile_name.as_deref().unwrap_or("VPN");
                         let body = match snap.vpn_ip.as_deref() {

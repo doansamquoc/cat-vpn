@@ -74,7 +74,7 @@ impl SettingsPage {
             .build();
         let notif_row = adw::SwitchRow::builder()
             .title("Desktop Notifications")
-            .subtitle("Notify on connect, disconnect, and browser sign-in")
+            .subtitle("Show connection progress and browser sign-in alerts")
             .active(initial.notifications)
             .build();
         let autoconnect_row = adw::SwitchRow::builder()
