@@ -78,15 +78,15 @@ Open **Settings** to manage the installed VPN engines, appearance, notifications
 
 ### Display language
 
-In **Settings → Appearance → Language**, choose **English** or **Tiếng Việt**. Quit and reopen Cat VPN to apply the change; quitting ends active VPN sessions. Closing to the tray does not restart the app. English is the default for existing installations.
+In **Settings → Appearance → Language**, choose **English** or **Tiếng Việt**. The change applies immediately without restarting Cat VPN or interrupting active VPN sessions. English is the default for existing installations.
 
-Trong **Cài đặt → Giao diện → Ngôn ngữ**, chọn **Tiếng Việt** hoặc **English**, sau đó thoát hẳn và mở lại Cat VPN.
+Trong **Cài đặt → Giao diện → Ngôn ngữ**, chọn **Tiếng Việt** hoặc **English**. Ngôn ngữ mới được áp dụng ngay mà không cần khởi động lại hay làm gián đoạn các phiên VPN đang kết nối.
 
 Cat VPN translates its About dialog and its file-dialog titles and confirmation buttons. The system file picker's own controls and PolicyKit prompts follow the desktop language. The MIT license and VPN, engine, and package diagnostics keep their original text.
 
 ### System tray
 
-The **Profiles** menu shows the connected count when at least one VPN is connected. Select a profile in that menu to connect or disconnect it. Use **Disconnect All** to stop all active sessions. With **Desktop Notifications** enabled, Cat VPN shows the profile name when it starts connecting, even when the window is closed.
+The **Profiles** menu shows the connected count when at least one VPN is connected. Select a profile in that menu to connect or disconnect it. When at least one VPN is active, **Disconnect All** appears to stop all active sessions. With **Desktop Notifications** enabled, Cat VPN includes the profile name for connecting, connected, disconnected, sign-in, and error notifications, even when the window is closed.
 
 With **Minimize to System Tray** enabled, closing the window keeps VPN sessions connected.
 
