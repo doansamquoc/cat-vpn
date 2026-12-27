@@ -341,6 +341,11 @@ impl MainController {
             .cloned()
             .unwrap_or_else(|| st.status.clone());
         let state = primary.state;
+        let connected_count = st
+            .sessions
+            .values()
+            .filter(|s| s.state == ConnectionState::Connected)
+            .count();
         let active_names: Vec<String> = st
             .sessions
             .values()
@@ -376,6 +381,7 @@ impl MainController {
                 handle
                     .update(move |tray| {
                         tray.state = state;
+                        tray.connected_count = connected_count;
                         tray.active_profile_name = active_name;
                         tray.profiles = items_tray;
                         tray.window_visible = visible;

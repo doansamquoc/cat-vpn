@@ -22,6 +22,7 @@ pub struct TrayProfileItem {
 #[derive(Debug, Clone)]
 pub struct CatTray {
     pub state: ConnectionState,
+    pub connected_count: usize,
     pub active_profile_name: Option<String>,
     pub profiles: Vec<TrayProfileItem>,
     pub window_visible: bool,
@@ -63,9 +64,14 @@ impl Tray for CatTray {
         };
 
         let connect_label = if self.state.is_active() {
-            "Disconnect"
+            "Disconnect All"
         } else {
             "Connect"
+        };
+        let profiles_label = if self.connected_count == 0 {
+            "Profiles".into()
+        } else {
+            format!("Profiles ({} connected)", self.connected_count)
         };
         let has_profiles = !self.profiles.is_empty();
 
@@ -85,7 +91,7 @@ impl Tray for CatTray {
             })
             .collect();
 
-        let mut items = vec![
+        vec![
             MenuItem::Standard(StandardItem {
                 label: toggle_label.into(),
                 activate: Box::new(|tray: &mut Self| {
@@ -102,32 +108,28 @@ impl Tray for CatTray {
                 }),
                 ..Default::default()
             }),
-        ];
-
-        if !profile_items.is_empty() {
-            items.push(MenuItem::SubMenu(SubMenu {
-                label: "Profiles".into(),
+            MenuItem::SubMenu(SubMenu {
+                label: profiles_label,
+                enabled: has_profiles,
                 submenu: profile_items,
                 ..Default::default()
-            }));
-        }
-
-        items.push(MenuItem::Separator);
-        items.push(MenuItem::Standard(StandardItem {
-            label: "Quit".into(),
-            activate: Box::new(|tray: &mut Self| {
-                let _ = tray.tx.try_send(TrayCommand::Quit);
             }),
-            ..Default::default()
-        }));
-
-        items
+            MenuItem::Separator,
+            MenuItem::Standard(StandardItem {
+                label: "Quit".into(),
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.try_send(TrayCommand::Quit);
+                }),
+                ..Default::default()
+            }),
+        ]
     }
 }
 
 pub async fn spawn_tray(tx: async_channel::Sender<TrayCommand>) -> Option<Handle<CatTray>> {
     let tray = CatTray {
         state: ConnectionState::Disconnected,
+        connected_count: 0,
         active_profile_name: None,
         profiles: Vec::new(),
         window_visible: true,
@@ -151,6 +153,7 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         let mut tray = CatTray {
             state: ConnectionState::Disconnected,
+            connected_count: 0,
             active_profile_name: Some("Office".into()),
             profiles: Vec::new(),
             window_visible: false,
@@ -167,5 +170,38 @@ mod tests {
         }
         tray.activate(0, 0);
         assert!(matches!(rx.try_recv(), Ok(TrayCommand::ToggleWindow)));
+    }
+
+    #[test]
+    fn tray_counts_connected_vpns_and_labels_the_global_disconnect() {
+        let (tx, _rx) = async_channel::unbounded();
+        let mut tray = CatTray {
+            state: ConnectionState::Disconnected,
+            connected_count: 0,
+            active_profile_name: None,
+            profiles: Vec::new(),
+            window_visible: false,
+            tx,
+        };
+        for (state, count, profiles_label, action_label) in [
+            (ConnectionState::Disconnected, 0, "Profiles", "Connect"),
+            (ConnectionState::Connecting, 0, "Profiles", "Disconnect All"),
+            (
+                ConnectionState::Connected,
+                2,
+                "Profiles (2 connected)",
+                "Disconnect All",
+            ),
+        ] {
+            tray.state = state;
+            tray.connected_count = count;
+            let menu = tray.menu();
+            assert!(menu.iter().any(
+                |item| matches!(item, MenuItem::SubMenu(item) if item.label == profiles_label)
+            ));
+            assert!(menu.iter().any(
+                |item| matches!(item, MenuItem::Standard(item) if item.label == action_label)
+            ));
+        }
     }
 }
