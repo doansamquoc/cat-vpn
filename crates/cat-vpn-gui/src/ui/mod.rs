@@ -1,4 +1,5 @@
 pub mod auth_dialog;
+mod dashboard_status;
 pub mod logs_page;
 pub mod main_page;
 pub mod menu;

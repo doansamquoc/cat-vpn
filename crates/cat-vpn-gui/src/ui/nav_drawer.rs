@@ -143,7 +143,7 @@ impl NavDrawer {
             .build();
 
         let import_btn = gtk4::Button::builder()
-            .label("Import Profile")
+            .label("Import From File…")
             .css_classes(["suggested-action", "pill"])
             .hexpand(true)
             .build();
@@ -157,7 +157,7 @@ impl NavDrawer {
         }
 
         let add_btn = gtk4::Button::builder()
-            .label("Add Manually")
+            .label("Add Manually…")
             .css_classes(["flat"])
             .hexpand(true)
             .build();

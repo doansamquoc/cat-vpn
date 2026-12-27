@@ -251,9 +251,11 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
     ctrl.present();
     assert!(commands.is_empty());
 
+    let backup = VpnProfile::new_manual("Backup VPN".into(), Default::default());
+    let backup_id = backup.id;
     let profile = VpnProfile::new_manual("Office VPN".into(), Default::default());
     let profile_id = profile.id;
-    ctrl.state.borrow_mut().profiles.push(profile);
+    ctrl.state.borrow_mut().profiles.extend([backup, profile]);
     let connected = StatusSnapshot {
         session_id: 1,
         state: ConnectionState::Connected,
@@ -267,15 +269,30 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
             .find(|widget| widget.has_css_class("profile-actions"))
             .unwrap()
     };
+    let header_text = || {
+        tracked_widgets(ctrl.view().main_page.page.upcast_ref())
+            .into_iter()
+            .find_map(|widget| {
+                let stack = widget.upgrade()?.downcast::<gtk4::Stack>().ok()?;
+                let label = stack.visible_child().and_downcast::<gtk4::Label>()?;
+                Some(label.text())
+            })
+            .unwrap()
+    };
     for theme in [ThemePreference::Light, ThemePreference::Dark] {
         apply_theme(theme, None);
         ctrl.apply_sessions(Vec::new(), false);
+        assert!(header_text().ends_with('.'));
         let actions = profile_actions();
         assert!(actions.has_css_class("linked"));
         assert!(actions.last_child().unwrap().is::<gtk4::MenuButton>());
 
         ctrl.apply_sessions(vec![connected.clone()], false);
+        assert_eq!(header_text(), "1 connected");
+        assert_eq!(ctrl.state.borrow().expanded_profile_id, Some(profile_id));
+        // The connected Office profile now comes before the saved Backup profile.
         for (before, after) in [
+            ("pan-up-symbolic", None),
             ("pan-down-symbolic", Some(profile_id)),
             ("pan-up-symbolic", None),
         ] {
@@ -288,7 +305,41 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
             expand.emit_clicked();
             assert_eq!(ctrl.state.borrow().expanded_profile_id, after);
         }
+        ctrl.apply_sessions(vec![connected.clone()], false);
+        assert!(ctrl.state.borrow().expanded_profile_id.is_none());
     }
+
+    let mut backup = StatusSnapshot {
+        session_id: 2,
+        state: ConnectionState::Connecting,
+        profile_id: Some(backup_id.to_string()),
+        ..Default::default()
+    };
+    ctrl.apply_sessions(vec![connected.clone(), backup.clone()], false);
+    assert_eq!(header_text(), "1 connected");
+    backup.state = ConnectionState::Connected;
+    ctrl.apply_sessions(vec![connected, backup.clone()], false);
+    assert_eq!(header_text(), "2 connected");
+    assert_eq!(ctrl.state.borrow().expanded_profile_id, Some(backup_id));
+    assert_eq!(ctrl.state.borrow().status, backup);
+
+    let wait_for_header_change = |previous| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
+        loop {
+            settle();
+            let text = header_text();
+            if text != previous {
+                break text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "header did not rotate"
+            );
+        }
+    };
+    let tip = wait_for_header_change("2 connected");
+    assert!(tip.ends_with('.'));
+    assert_eq!(wait_for_header_change(tip.as_str()), "2 connected");
 
     ctrl.state
         .borrow_mut()

@@ -1,4 +1,5 @@
 use crate::traffic_history::TrafficHistory;
+use crate::ui::dashboard_status::DashboardStatus;
 use crate::ui::traffic_chart::TrafficChart;
 use crate::ui::{menu, tokens};
 use cat_vpn_core::{ConnectionState, StatusSnapshot, VpnProfile};
@@ -38,6 +39,7 @@ struct DetailWidgets {
 #[derive(Clone)]
 pub struct MainPage {
     pub page: adw::NavigationPage,
+    dashboard_status: Rc<DashboardStatus>,
     profiles_list: gtk4::Box,
     profiles_scroll: gtk4::ScrolledWindow,
     empty_status: adw::StatusPage,
@@ -73,7 +75,25 @@ impl MainPage {
             menu_btn.connect_clicked(move |_| cb());
         }
 
-        let spacer = gtk4::Box::builder().hexpand(true).build();
+        let dashboard_status = DashboardStatus::new();
+
+        let (add_popover, add_items) = menu::menu_popover();
+        for (label, callback) in [
+            ("Import From File…", &callbacks.on_import_profile),
+            ("Add Manually…", &callbacks.on_add_manual),
+        ] {
+            let item = menu::menu_item_button(label, false);
+            let popover = add_popover.downgrade();
+            let cb = Rc::clone(callback);
+            item.connect_clicked(move |_| {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                cb();
+            });
+            add_items.append(&item);
+        }
+        let add_btn = menu::menu_button("list-add-symbolic", "Add VPN Profile", &add_popover);
 
         let about_btn = gtk4::Button::builder()
             .icon_name("help-about-symbolic")
@@ -86,7 +106,8 @@ impl MainPage {
         }
 
         action_strip.append(&menu_btn);
-        action_strip.append(&spacer);
+        action_strip.append(&dashboard_status.widget);
+        action_strip.append(&add_btn);
         action_strip.append(&about_btn);
         root_box.append(&action_strip);
 
@@ -123,11 +144,11 @@ impl MainPage {
             .halign(gtk4::Align::Center)
             .build();
         let empty_import_btn = gtk4::Button::builder()
-            .label("Import Profile")
+            .label("Import From File…")
             .css_classes(["suggested-action", "pill"])
             .build();
         let empty_add_btn = gtk4::Button::builder()
-            .label("Add Manually")
+            .label("Add Manually…")
             .css_classes(["pill"])
             .build();
         {
@@ -153,6 +174,7 @@ impl MainPage {
 
         Self {
             page,
+            dashboard_status,
             profiles_list,
             profiles_scroll,
             empty_status,
@@ -205,25 +227,41 @@ impl MainPage {
         while let Some(child) = self.profiles_list.first_child() {
             self.profiles_list.remove(&child);
         }
-        self.details.replace(None);
+        let previously_expanded = self.details.borrow_mut().take().map(|d| d.profile_id);
 
         let has_profiles = !profiles.is_empty();
         self.profiles_scroll.set_visible(has_profiles);
         self.empty_status.set_visible(!has_profiles);
 
+        let connected_count = sessions
+            .values()
+            .filter(|session| session.state == ConnectionState::Connected)
+            .count();
+        self.dashboard_status.set_connected_count(connected_count);
+
+        let mut rows: Vec<_> = profiles
+            .iter()
+            .map(|profile| {
+                let pid = profile.id.to_string();
+                let session = sessions
+                    .values()
+                    .filter(|s| s.profile_id.as_deref() == Some(pid.as_str()))
+                    .max_by_key(|s| (u8::from(s.state.is_active()), s.session_id));
+                (profile, session)
+            })
+            .collect();
+        rows.sort_by_key(|(_, session)| {
+            !session.is_some_and(|s| s.state == ConnectionState::Connected)
+        });
+
         let mut new_details = None;
-        for (index, profile) in profiles.iter().enumerate() {
+        for (index, (profile, session)) in rows.into_iter().enumerate() {
             if index > 0 {
                 self.profiles_list
                     .append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
             }
 
             let pid = profile.id;
-            let pid_str = pid.to_string();
-            let session = sessions
-                .values()
-                .filter(|s| s.profile_id.as_deref() == Some(pid_str.as_str()))
-                .max_by_key(|s| (u8::from(s.state.is_active()), s.session_id));
             let state = session.map(|s| s.state);
             let connected = state == Some(ConnectionState::Connected);
             let expanded = connected && expanded_id == Some(pid);
@@ -327,6 +365,12 @@ impl MainPage {
             }
 
             self.profiles_list.append(&item);
+            if expanded && previously_expanded != Some(pid) {
+                if let Some(viewport) = self.profiles_list.parent().and_downcast::<gtk4::Viewport>()
+                {
+                    viewport.scroll_to(&item, None);
+                }
+            }
         }
         self.details.replace(new_details);
     }

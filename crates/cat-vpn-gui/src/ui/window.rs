@@ -315,12 +315,6 @@ impl MainController {
         let Some(ui) = self.ui.borrow().clone() else {
             return;
         };
-        {
-            let mut st = self.state.borrow_mut();
-            if st.selected_profile_id != st.expanded_profile_id {
-                st.expanded_profile_id = None;
-            }
-        }
         let st = self.state.borrow();
         ui.main_page
             .update_profiles(&st.profiles, st.expanded_profile_id, &st.sessions);
@@ -621,15 +615,29 @@ impl MainController {
                     .is_none_or(|new| new.profile_id != old.profile_id)
             });
 
-        let expanded_id = self.state.borrow().expanded_profile_id;
-        let keep_expanded = expanded_id.filter(|pid| {
+        let keep_expanded = self.state.borrow().expanded_profile_id.filter(|pid| {
             let pid_str = pid.to_string();
             new_map.values().any(|s| {
                 s.state == ConnectionState::Connected
                     && s.profile_id.as_deref() == Some(pid_str.as_str())
             })
         });
-        let status = selected_status(&new_map, selected_id);
+        let expanded_id = {
+            let st = self.state.borrow();
+            new_map
+                .values()
+                .rev()
+                .filter(|session| {
+                    session.state == ConnectionState::Connected
+                        && old_map
+                            .get(&session.session_id)
+                            .is_none_or(|old| old.state != ConnectionState::Connected)
+                })
+                .filter_map(|session| Uuid::parse_str(session.profile_id.as_deref()?).ok())
+                .find(|id| st.profiles.iter().any(|profile| profile.id == *id))
+                .or(keep_expanded)
+        };
+        let status = selected_status(&new_map, expanded_id.or(selected_id));
         let state_changed = status.state != old_state || profiles_changed;
 
         let mut notifications = Vec::new();
@@ -672,7 +680,7 @@ impl MainController {
             let mut st = self.state.borrow_mut();
             st.sessions = new_map;
             st.status = status.clone();
-            st.expanded_profile_id = keep_expanded;
+            st.expanded_profile_id = expanded_id;
         }
 
         // Status and byte-count events must not destroy profile rows or open menus.
@@ -956,8 +964,8 @@ impl MainController {
         }
     }
 
-    fn toggle_details(&self, id: Uuid) {
-        {
+    fn toggle_details(self: &Rc<Self>, id: Uuid) {
+        let status = {
             let mut st = self.state.borrow_mut();
             if st.expanded_profile_id == Some(id) {
                 st.expanded_profile_id = None;
@@ -974,14 +982,18 @@ impl MainController {
                 st.selected_profile_id = Some(id);
                 st.settings.last_profile_id = Some(id);
                 let _ = st.store.save_settings(&st.settings);
-                st.status = selected_status(&st.sessions, Some(id));
             }
-        }
-        let status = self.state.borrow().status.clone();
+            st.status = selected_status(
+                &st.sessions,
+                st.expanded_profile_id.or(st.selected_profile_id),
+            );
+            st.status.clone()
+        };
         self.history
             .borrow_mut()
             .update(&status, std::time::Instant::now());
         self.refresh_ui();
+        self.sync_uptime_timer();
         self.sync_tray();
     }
 
@@ -1030,7 +1042,7 @@ impl MainController {
         filters.append(&filter);
 
         let dialog = gtk4::FileDialog::builder()
-            .title("Import VPN Profile")
+            .title("Import From File")
             .modal(true)
             .filters(&filters)
             .build();
@@ -1212,6 +1224,9 @@ impl MainController {
                 st.selected_profile_id = st.profiles.first().map(|p| p.id);
                 st.settings.last_profile_id = st.selected_profile_id;
                 let _ = st.store.save_settings(&st.settings);
+            }
+            if st.expanded_profile_id == Some(id) {
+                st.expanded_profile_id = None;
             }
         }
         self.rt_handle.spawn(async move {

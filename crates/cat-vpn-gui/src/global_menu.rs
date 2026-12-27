@@ -378,7 +378,7 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
         })
         .collect();
 
-    let mut file_import_props = base_item_props("Import VPN Profile…", true);
+    let mut file_import_props = base_item_props("Import From File…", true);
     file_import_props.insert("shortcut".into(), owned_shortcut(&["Control", "o"]));
 
     let mut file_add_props = base_item_props("Add Manually…", true);
