@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::secrets::{load_secret, KIND_WG_PRESHARED_KEY, KIND_WG_PRIVATE_KEY};
 use cat_vpn_core::{generate_wg_conf, WireGuardConfig};
 use gtk4::prelude::*;
@@ -30,21 +31,19 @@ impl WireGuardForm {
         rt_handle: &tokio::runtime::Handle,
     ) -> Self {
         let iface_group = adw::PreferencesGroup::builder()
-            .title("WireGuard Interface")
+            .title(tr("wireguard-interface"))
             .build();
 
         let addresses_row = adw::EntryRow::builder()
-            .title("Addresses (comma-separated CIDR)")
+            .title(tr("wireguard-addresses"))
             .build();
         addresses_row.set_text(&initial.addresses.join(", "));
 
         let private_key_row = adw::PasswordEntryRow::builder()
-            .title("Private Key (Keyring)")
+            .title(tr("wireguard-private-key"))
             .build();
 
-        let dns_row = adw::EntryRow::builder()
-            .title("DNS Servers (optional, comma-separated)")
-            .build();
+        let dns_row = adw::EntryRow::builder().title(tr("wireguard-dns")).build();
         let mut dns_items = initial.dns_servers.clone();
         dns_items.extend(initial.dns_search_domains.iter().cloned());
         dns_row.set_text(&dns_items.join(", "));
@@ -58,7 +57,7 @@ impl WireGuardForm {
             0.0,
         );
         let mtu_row = adw::SpinRow::builder()
-            .title("MTU (0 = Auto)")
+            .title(tr("wireguard-mtu"))
             .adjustment(&mtu_adj)
             .build();
 
@@ -71,7 +70,7 @@ impl WireGuardForm {
             0.0,
         );
         let listen_port_row = adw::SpinRow::builder()
-            .title("Listen Port (0 = Random)")
+            .title(tr("wireguard-listen-port"))
             .adjustment(&listen_adj)
             .build();
 
@@ -83,22 +82,26 @@ impl WireGuardForm {
         prefs_page.add(&iface_group);
 
         let peer_group = adw::PreferencesGroup::builder()
-            .title("WireGuard Peer")
+            .title(tr("wireguard-peer"))
             .build();
 
         let endpoint_row = adw::EntryRow::builder()
-            .title("Endpoint (host:port)")
+            .title(tr("wireguard-endpoint"))
             .build();
         endpoint_row.set_text(&initial.endpoint);
 
-        let public_key_row = adw::EntryRow::builder().title("Peer Public Key").build();
+        let public_key_row = adw::EntryRow::builder()
+            .title(tr("wireguard-public-key"))
+            .build();
         public_key_row.set_text(&initial.peer_public_key);
 
         let preshared_key_row = adw::PasswordEntryRow::builder()
-            .title("Preshared Key (Optional, Keyring)")
+            .title(tr("wireguard-preshared-key"))
             .build();
 
-        let allowed_ips_row = adw::EntryRow::builder().title("Allowed IPs").build();
+        let allowed_ips_row = adw::EntryRow::builder()
+            .title(tr("wireguard-allowed-ips"))
+            .build();
         allowed_ips_row.set_text(&initial.allowed_ips.join(", "));
 
         let ka_adj = gtk4::Adjustment::new(
@@ -110,7 +113,7 @@ impl WireGuardForm {
             0.0,
         );
         let keepalive_row = adw::SpinRow::builder()
-            .title("Persistent Keepalive (seconds, 0 = off)")
+            .title(tr("wireguard-keepalive"))
             .adjustment(&ka_adj)
             .build();
 

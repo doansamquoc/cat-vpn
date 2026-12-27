@@ -1,3 +1,4 @@
+pub mod about_dialog;
 pub mod auth_dialog;
 mod dashboard_status;
 pub mod logs_page;

@@ -1,3 +1,4 @@
+use crate::i18n::trf;
 use cat_vpn_core::{
     AuthPromptRequest, ConnectRequest, EngineProgressEvent, EngineStatusInfo, LogEntry,
     StatusSnapshot, DBUS_BUS_NAME, DBUS_INTERFACE, DBUS_OBJECT_PATH,
@@ -111,8 +112,9 @@ pub async fn run_dbus_bridge(
         Ok(c) => c,
         Err(e) => {
             let _ = evt_tx
-                .send(HelperEvent::HelperError(format!(
-                    "System D-Bus unavailable: {e}"
+                .send(HelperEvent::HelperError(trf!(
+                    "dbus-unavailable",
+                    error = e.to_string()
                 )))
                 .await;
             return;
@@ -128,8 +130,9 @@ pub async fn run_dbus_bridge(
             Ok(p) => p,
             Err(e) => {
                 let _ = evt_tx
-                    .send(HelperEvent::HelperError(format!(
-                        "Failed to build helper D-Bus proxy: {e}"
+                    .send(HelperEvent::HelperError(trf!(
+                        "dbus-proxy-failed",
+                        error = e.to_string()
                     )))
                     .await;
                 return;
@@ -137,8 +140,9 @@ pub async fn run_dbus_bridge(
         },
         Err(e) => {
             let _ = evt_tx
-                .send(HelperEvent::HelperError(format!(
-                    "Invalid helper D-Bus endpoint: {e}"
+                .send(HelperEvent::HelperError(trf!(
+                    "dbus-endpoint-invalid",
+                    error = e.to_string()
                 )))
                 .await;
             return;
@@ -177,9 +181,7 @@ pub async fn run_dbus_bridge(
                                 Ok(j) => j,
                                 Err(e) => {
                                     let _ = tx_c
-                                        .send(HelperEvent::HelperError(format!(
-                                            "Failed to serialize ConnectRequest: {e}"
-                                        )))
+                                        .send(HelperEvent::HelperError(trf!("connect-request-failed", error = e.to_string())))
                                         .await;
                                     return;
                                 }
@@ -187,7 +189,7 @@ pub async fn run_dbus_bridge(
                             if let Err(e) = proxy_c.connect_session(&json).await {
                                 error!("Helper ConnectSession failed: {e}");
                                 let _ = tx_c
-                                    .send(HelperEvent::HelperError(format!("Connect failed: {e}")))
+                                    .send(HelperEvent::HelperError(trf!("connect-failed", error = e.to_string())))
                                     .await;
                             }
                         });
@@ -199,7 +201,7 @@ pub async fn run_dbus_bridge(
                             if let Err(e) = proxy_c.disconnect().await {
                                 warn!("Helper Disconnect failed: {e}");
                                 let _ = tx_c
-                                    .send(HelperEvent::HelperError(format!("Disconnect failed: {e}")))
+                                    .send(HelperEvent::HelperError(trf!("disconnect-failed", error = e.to_string())))
                                     .await;
                             }
                         });
@@ -211,7 +213,7 @@ pub async fn run_dbus_bridge(
                             if let Err(e) = proxy_c.disconnect_session(session_id).await {
                                 warn!("Helper DisconnectSession failed: {e}");
                                 let _ = tx_c
-                                    .send(HelperEvent::HelperError(format!("Disconnect failed: {e}")))
+                                    .send(HelperEvent::HelperError(trf!("disconnect-failed", error = e.to_string())))
                                     .await;
                             }
                         });
@@ -223,7 +225,7 @@ pub async fn run_dbus_bridge(
                             if let Err(e) = proxy_c.submit_auth_session(session_id, &request_id, &username, &secret).await {
                                 warn!("Helper SubmitAuth failed: {e}");
                                 let _ = tx_c
-                                    .send(HelperEvent::HelperError(format!("Auth submission failed: {e}")))
+                                    .send(HelperEvent::HelperError(trf!("auth-submission-failed", error = e.to_string())))
                                     .await;
                             }
                         });
@@ -241,7 +243,7 @@ pub async fn run_dbus_bridge(
                                 Err(e) => {
                                     warn!("Failed to list VPN engines: {e}");
                                     let _ = tx_c
-                                        .send(HelperEvent::HelperError(format!("Engine query failed: {e}")))
+                                        .send(HelperEvent::HelperError(trf!("engine-query-failed", error = e.to_string())))
                                         .await;
                                 }
                             }
@@ -255,7 +257,7 @@ pub async fn run_dbus_bridge(
                                 let _ = tx_c.send(HelperEvent::EngineProgress(EngineProgressEvent {
                                     engine_id: id,
                                     action: "install".into(),
-                                    line: format!("Failed to start install: {e}"),
+                                    line: trf!("engine-install-failed", error = e.to_string()),
                                     done: true,
                                     ok: false,
                                 })).await;
@@ -270,7 +272,7 @@ pub async fn run_dbus_bridge(
                                 let _ = tx_c.send(HelperEvent::EngineProgress(EngineProgressEvent {
                                     engine_id: id,
                                     action: "repair".into(),
-                                    line: format!("Failed to start repair: {e}"),
+                                    line: trf!("engine-repair-failed", error = e.to_string()),
                                     done: true,
                                     ok: false,
                                 })).await;
@@ -285,7 +287,7 @@ pub async fn run_dbus_bridge(
                                 let _ = tx_c.send(HelperEvent::EngineProgress(EngineProgressEvent {
                                     engine_id: id,
                                     action: "uninstall".into(),
-                                    line: format!("Failed to start uninstall: {e}"),
+                                    line: trf!("engine-uninstall-failed", error = e.to_string()),
                                     done: true,
                                     ok: false,
                                 })).await;

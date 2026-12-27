@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::ui::tokens;
 use cat_vpn_core::{AuthPromptKind, AuthPromptRequest};
 use gtk4::prelude::*;
@@ -28,14 +29,14 @@ pub fn present_auth_dialog(
     on_submit: Rc<dyn Fn(String, String, String, AuthPromptKind, bool)>,
     on_cancel: Rc<dyn Fn()>,
 ) -> ActiveAuthDialog {
-    let title = match req.kind {
-        AuthPromptKind::OtpChallenge => "Verification Code",
-        AuthPromptKind::UserPass => "VPN Authentication",
-        AuthPromptKind::PrivateKeyPassphrase => "Private Key Passphrase",
-    };
+    let title = tr(match req.kind {
+        AuthPromptKind::OtpChallenge => "verification-code",
+        AuthPromptKind::UserPass => "vpn-authentication",
+        AuthPromptKind::PrivateKeyPassphrase => "key-passphrase",
+    });
 
     let dialog = adw::Dialog::builder()
-        .title(title)
+        .title(&title)
         .content_width(tokens::DIALOG_WIDTH)
         .can_close(true)
         .build();
@@ -58,15 +59,23 @@ pub fn present_auth_dialog(
 
     if req.failed_previous {
         let warn_lbl = gtk4::Label::builder()
-            .label("Authentication failed. Please check your credentials and try again.")
+            .label(tr("auth-failed-hint"))
             .xalign(0.0)
             .wrap(true)
             .css_classes(["error", "caption"])
             .build();
         vbox.append(&warn_lbl);
     } else if !req.prompt.trim().is_empty() {
+        let prompt = match (req.kind, req.prompt.as_str()) {
+            (AuthPromptKind::UserPass, "Enter VPN credentials") => tr("auth-enter-credentials"),
+            (AuthPromptKind::OtpChallenge, "Enter verification code") => tr("auth-enter-code"),
+            (AuthPromptKind::PrivateKeyPassphrase, "Enter private key passphrase:") => {
+                tr("auth-enter-passphrase")
+            }
+            _ => req.prompt.clone(),
+        };
         let body_lbl = gtk4::Label::builder()
-            .label(&req.prompt)
+            .label(prompt)
             .xalign(0.0)
             .wrap(true)
             .css_classes(["dim-label"])
@@ -80,7 +89,7 @@ pub fn present_auth_dialog(
         .build();
 
     let username_row = if req.kind == AuthPromptKind::UserPass {
-        let row = adw::EntryRow::builder().title("Username").build();
+        let row = adw::EntryRow::builder().title(tr("username")).build();
         if let Some(ref prefill) = req.username_prefill {
             row.set_text(prefill);
         }
@@ -94,7 +103,9 @@ pub fn present_auth_dialog(
     let secret_entry_for_enter: Option<gtk4::Widget>;
 
     if req.echo && req.kind == AuthPromptKind::OtpChallenge {
-        let row = adw::EntryRow::builder().title("Verification Code").build();
+        let row = adw::EntryRow::builder()
+            .title(tr("verification-code"))
+            .build();
         list.append(&row);
         let row_clone = row.downgrade();
         secret_getter = Rc::new(move || {
@@ -106,11 +117,13 @@ pub fn present_auth_dialog(
         secret_entry_for_enter = Some(row.upcast());
     } else {
         let field_title = match req.kind {
-            AuthPromptKind::OtpChallenge => "One-time Code",
-            AuthPromptKind::UserPass => "Password",
-            AuthPromptKind::PrivateKeyPassphrase => "Passphrase",
+            AuthPromptKind::OtpChallenge => "one-time-code",
+            AuthPromptKind::UserPass => "password",
+            AuthPromptKind::PrivateKeyPassphrase => "passphrase",
         };
-        let row = adw::PasswordEntryRow::builder().title(field_title).build();
+        let row = adw::PasswordEntryRow::builder()
+            .title(tr(field_title))
+            .build();
         list.append(&row);
         let row_clone = row.downgrade();
         secret_getter = Rc::new(move || {
@@ -129,7 +142,7 @@ pub fn present_auth_dialog(
         AuthPromptKind::UserPass | AuthPromptKind::PrivateKeyPassphrase
     ) {
         let check = gtk4::CheckButton::builder()
-            .label("Remember credentials in Keyring")
+            .label(tr("remember-credentials"))
             .active(true)
             .build();
         vbox.append(&check);
@@ -142,7 +155,7 @@ pub fn present_auth_dialog(
 
     if req.kind == AuthPromptKind::UserPass && req.can_skip_for_sso {
         let sso_btn = gtk4::Button::builder()
-            .label("Continue with Web SSO (WEB_AUTH)")
+            .label(tr("continue-web-sso"))
             .css_classes(["flat"])
             .halign(gtk4::Align::Start)
             .build();
@@ -173,13 +186,13 @@ pub fn present_auth_dialog(
         .margin_top(tokens::DIALOG_ACTION_MARGIN_TOP)
         .build();
 
-    let cancel_btn = gtk4::Button::builder().label("Cancel").build();
+    let cancel_btn = gtk4::Button::builder().label(tr("cancel")).build();
     let submit_btn = gtk4::Button::builder()
-        .label(if req.kind == AuthPromptKind::UserPass {
-            "Connect"
+        .label(tr(if req.kind == AuthPromptKind::UserPass {
+            "connect"
         } else {
-            "Submit"
-        })
+            "submit"
+        }))
         .css_classes(["suggested-action"])
         .build();
 
@@ -263,7 +276,7 @@ pub fn present_web_auth_dialog(
     on_cancel_connection: Rc<dyn Fn()>,
 ) -> adw::Dialog {
     let dialog = adw::Dialog::builder()
-        .title("Browser Sign-in Required")
+        .title(tr("sign-in-required"))
         .content_width(tokens::DIALOG_WIDTH)
         .can_close(true)
         .build();
@@ -285,7 +298,7 @@ pub fn present_web_auth_dialog(
 
     let spinner = gtk4::Spinner::builder().spinning(true).build();
     let heading = gtk4::Label::builder()
-        .label("Waiting for Browser Sign-in")
+        .label(tr("waiting-sign-in"))
         .xalign(0.0)
         .css_classes(["title-4"])
         .build();
@@ -294,7 +307,7 @@ pub fn present_web_auth_dialog(
     vbox.append(&header_row);
 
     let desc = gtk4::Label::builder()
-        .label("Complete login (and OTP if prompted) in your web browser. If it did not open, use the link below:")
+        .label(tr("sign-in-hint"))
         .xalign(0.0)
         .wrap(true)
         .css_classes(["dim-label", "caption"])
@@ -314,11 +327,11 @@ pub fn present_web_auth_dialog(
         .build();
 
     let copy_btn = gtk4::Button::builder()
-        .label("Copy URL")
+        .label(tr("copy-url"))
         .hexpand(true)
         .build();
     let open_btn = gtk4::Button::builder()
-        .label("Open Browser")
+        .label(tr("open-browser"))
         .css_classes(["suggested-action"])
         .hexpand(true)
         .build();
@@ -328,7 +341,7 @@ pub fn present_web_auth_dialog(
     vbox.append(&actions_row);
 
     let cancel_btn = gtk4::Button::builder()
-        .label("Cancel Connection")
+        .label(tr("cancel-connection"))
         .css_classes(["destructive-action"])
         .hexpand(true)
         .build();

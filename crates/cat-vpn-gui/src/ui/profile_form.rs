@@ -1,6 +1,9 @@
+use crate::i18n::{tr, trf};
 use crate::ui::protocol_forms::build_protocol_form;
 use crate::ui::tokens;
-use cat_vpn_core::{now_epoch_secs, validate_profile, OpenVpnConfig, VpnProfile, VpnProtocol};
+use cat_vpn_core::{
+    now_epoch_secs, validate_profile, OpenVpnConfig, ValidationError, VpnProfile, VpnProtocol,
+};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -31,8 +34,10 @@ pub fn build_profile_form_page(
     let prefs_page = adw::PreferencesPage::new();
 
     // General Group
-    let general_group = adw::PreferencesGroup::builder().title("General").build();
-    let name_row = adw::EntryRow::builder().title("Profile Name").build();
+    let general_group = adw::PreferencesGroup::builder()
+        .title(tr("general"))
+        .build();
+    let name_row = adw::EntryRow::builder().title(tr("profile-name")).build();
     name_row.set_text(&base_profile.name);
 
     let protocols: Vec<_> = VpnProtocol::all_supported()
@@ -49,7 +54,7 @@ pub fn build_profile_form_page(
     let proto_names: Vec<&str> = protocols.iter().map(VpnProtocol::display_name).collect();
     let proto_model = gtk4::StringList::new(&proto_names);
     let vpn_proto_row = adw::ComboRow::builder()
-        .title("VPN Type")
+        .title(tr("vpn-type"))
         .model(&proto_model)
         .selected(0)
         .sensitive(!is_edit)
@@ -78,17 +83,17 @@ pub fn build_profile_form_page(
 
     // Shared Reliability / Connection Policy Group
     let policy_group = adw::PreferencesGroup::builder()
-        .title("Reliability")
-        .description("Control automatic recovery when the network drops or device wakes.")
+        .title(tr("reliability"))
+        .description(tr("reliability-hint"))
         .build();
     let auto_reconnect_row = adw::SwitchRow::builder()
-        .title("Auto-reconnect on drop")
-        .subtitle("Retry with exponential backoff after unexpected disconnects")
+        .title(tr("reconnect-on-drop"))
+        .subtitle(tr("reconnect-on-drop-hint"))
         .active(base_profile.policy.auto_reconnect)
         .build();
     let resume_reconnect_row = adw::SwitchRow::builder()
-        .title("Reconnect after sleep")
-        .subtitle("Refresh tunnel automatically when waking from suspend")
+        .title(tr("reconnect-after-sleep"))
+        .subtitle(tr("reconnect-after-sleep-hint"))
         .active(base_profile.policy.reconnect_on_resume)
         .build();
     policy_group.add(&auto_reconnect_row);
@@ -115,11 +120,11 @@ pub fn build_profile_form_page(
 
     // Bottom Save Bar
     let save_btn = gtk4::Button::builder()
-        .label(if is_edit {
-            "Save Changes"
+        .label(tr(if is_edit {
+            "save-changes"
         } else {
-            "Save Profile"
-        })
+            "save-profile"
+        }))
         .css_classes(["suggested-action", "pill"])
         .hexpand(true)
         .build();
@@ -137,7 +142,7 @@ pub fn build_profile_form_page(
         let base = base_profile.clone();
         save_btn.connect_clicked(move |_| {
             let Some(form) = forms.get(vpn_proto_row.selected() as usize) else {
-                on_error("Select a VPN type".into());
+                on_error(tr("select-vpn-type"));
                 return;
             };
             let (config, secrets) = form.read_config(&base);
@@ -150,7 +155,7 @@ pub fn build_profile_form_page(
             updated.updated_at = now_epoch_secs();
 
             if let Err(e) = validate_profile(&updated) {
-                on_error(e.to_string());
+                on_error(validation_message(e));
                 return;
             }
 
@@ -159,12 +164,33 @@ pub fn build_profile_form_page(
     }
 
     adw::NavigationPage::builder()
-        .title(if is_edit {
-            "Edit Profile"
+        .title(tr(if is_edit {
+            "edit-profile"
         } else {
-            "Add VPN Profile"
-        })
+            "add-profile"
+        }))
         .tag("profile_form")
         .child(&toolbar_view)
         .build()
+}
+
+fn validation_message(error: ValidationError) -> String {
+    tr(match error {
+        ValidationError::EmptyName => "validation-empty-name",
+        ValidationError::EmptyRemoteHost => "validation-empty-host",
+        ValidationError::InvalidRemoteHost => "validation-invalid-host",
+        ValidationError::InvalidPort => "validation-invalid-port",
+        ValidationError::MissingCaCert => "validation-missing-ca",
+        ValidationError::MissingClientCertOrKey => "validation-missing-client-cert",
+        ValidationError::EmptyRawOvpn => "validation-empty-ovpn",
+        ValidationError::MissingWgAddress => "validation-missing-wg-address",
+        ValidationError::InvalidWgAddress(value) => {
+            return trf!("validation-invalid-wg-address", value = value);
+        }
+        ValidationError::InvalidWgPublicKey => "validation-invalid-wg-key",
+        ValidationError::InvalidWgEndpoint => "validation-invalid-wg-endpoint",
+        ValidationError::InvalidWgAllowedIp(value) => {
+            return trf!("validation-invalid-wg-allowed-ip", value = value);
+        }
+    })
 }

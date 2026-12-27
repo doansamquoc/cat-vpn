@@ -5,6 +5,7 @@ mod view;
 use crate::dbus_client::{HelperCommand, HelperEvent};
 use crate::desktop_theme::{detect_initial_theme_fast, DesktopTheme};
 use crate::global_menu::{GlobalMenuCommand, GlobalMenuHandle};
+use crate::i18n::{tr, trf};
 use crate::secrets::{
     delete_all_profile_secrets, load_profile_secrets, store_profile_secrets, store_secret,
     KIND_KEY_PASSPHRASE, KIND_PASSWORD,
@@ -306,7 +307,10 @@ impl MainController {
 
     fn show_toast(&self, msg: &str) {
         if let Some(ui) = self.ui.borrow().as_ref() {
-            let toast = adw::Toast::builder().title(msg).timeout(3).build();
+            let toast = adw::Toast::builder()
+                .title(glib::markup_escape_text(msg))
+                .timeout(3)
+                .build();
             ui.toast_overlay.add_toast(toast);
         }
     }
@@ -538,7 +542,7 @@ impl MainController {
             &self.view().window,
             &url,
             Rc::new(move |u| c_open.open_browser_url(&u)),
-            Rc::new(move || c_copied.show_toast("Sign-in URL copied")),
+            Rc::new(move || c_copied.show_toast(&tr("sign-in-url-copied"))),
             Rc::new(move || {
                 let _ = c_cancel
                     .helper_tx
@@ -550,8 +554,8 @@ impl MainController {
 
         if self.state.borrow().settings.notifications && !self.view().window.is_active() {
             self.send_notification(
-                "Cat VPN Sign-in Required",
-                "Complete SSO sign-in in your web browser.",
+                &tr("notification-sign-in"),
+                &tr("notification-sign-in-body"),
             );
         }
     }
@@ -656,24 +660,25 @@ impl MainController {
                 match snap.state {
                     ConnectionState::Connecting => {
                         let name = snap.profile_name.as_deref().unwrap_or("VPN");
-                        let body = format!("Connecting to {name}…");
-                        notifications.push(("Cat VPN Connecting", body));
+                        let body = trf!("notification-connecting-body", name = name);
+                        notifications.push((tr("notification-connecting"), body));
                     }
                     ConnectionState::Connected => {
                         let name = snap.profile_name.as_deref().unwrap_or("VPN");
                         let body = match snap.vpn_ip.as_deref() {
-                            Some(ip) => format!("Connected to {name} ({ip})"),
-                            None => format!("Connected to {name}"),
+                            Some(ip) => {
+                                trf!("notification-connected-with-ip", name = name, ip = ip)
+                            }
+                            None => trf!("notification-connected-body", name = name),
                         };
-                        notifications.push(("Cat VPN Connected", body));
+                        notifications.push((tr("notification-connected"), body));
                     }
                     ConnectionState::Error => {
                         let err = snap
                             .error_message
-                            .as_deref()
-                            .unwrap_or("Connection failed")
-                            .to_string();
-                        notifications.push(("Cat VPN Error", err));
+                            .clone()
+                            .unwrap_or_else(|| tr("connection-failed"));
+                        notifications.push((tr("notification-error"), err));
                     }
                     _ => {}
                 }
@@ -683,7 +688,7 @@ impl MainController {
                 .iter()
                 .any(|(id, s)| s.state.is_active() && !new_map.contains_key(id));
             if removed_active && !any_active_new {
-                notifications.push(("Cat VPN", "VPN disconnected".to_string()));
+                notifications.push(("Cat VPN".to_owned(), tr("notification-disconnected")));
             }
         }
 
@@ -715,7 +720,7 @@ impl MainController {
         }
 
         for (title, body) in notifications {
-            self.send_notification(title, &body);
+            self.send_notification(&title, &body);
         }
 
         // A sign-in can finish in the browser while the GUI is hidden.
@@ -791,7 +796,7 @@ impl MainController {
                     .values()
                     .any(|s| s.state.is_active());
                 if was_active {
-                    let error = "VPN helper service disconnected unexpectedly.".to_string();
+                    let error = tr("helper-lost");
                     let updated: Vec<StatusSnapshot> = self
                         .state
                         .borrow()
@@ -809,7 +814,7 @@ impl MainController {
                         })
                         .collect();
                     self.apply_sessions(updated, false);
-                    self.show_toast("VPN helper disconnected");
+                    self.show_toast(&tr("helper-disconnected"));
                 }
             }
             HelperEvent::EnginesLoaded(engines) => {
@@ -945,7 +950,7 @@ impl MainController {
                 );
             }
             Err(e) => {
-                self.show_toast(&format!("Blocked unsafe auth URL: {e}"));
+                self.show_toast(&trf!("unsafe-auth-url", error = e.to_string()));
             }
         }
     }
@@ -1026,7 +1031,7 @@ impl MainController {
             let _ = st.store.save_settings(&st.settings);
 
             let Some(p) = st.profiles.iter().find(|p| p.id == id) else {
-                self.show_toast("Profile not found");
+                self.show_toast(&tr("profile-not-found"));
                 return;
             };
             ConnectRequest::from_profile(p)
@@ -1043,7 +1048,7 @@ impl MainController {
 
     fn prompt_import_profile(self: &Rc<Self>) {
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("VPN Profiles"));
+        filter.set_name(Some(&tr("vpn-profiles-filter")));
         for protocol in VpnProtocol::all_supported() {
             for ext in protocol.capabilities().import_extensions {
                 filter.add_suffix(ext);
@@ -1053,7 +1058,8 @@ impl MainController {
         filters.append(&filter);
 
         let dialog = gtk4::FileDialog::builder()
-            .title("Import From File")
+            .title(tr("import-file"))
+            .accept_label(tr("open-file"))
             .modal(true)
             .filters(&filters)
             .build();
@@ -1078,7 +1084,7 @@ impl MainController {
                     {
                         let mut st = c.state.borrow_mut();
                         if let Err(e) = st.store.save_profile(&profile) {
-                            c.show_toast(&format!("Save failed: {e}"));
+                            c.show_toast(&trf!("save-failed", error = e.to_string()));
                             return;
                         }
                         st.profiles = st.store.list_profiles().unwrap_or_default();
@@ -1108,13 +1114,16 @@ impl MainController {
                     c.refresh_ui();
                     c.sync_tray();
                     if imported.warnings.is_empty() {
-                        c.show_toast(&format!("Imported \"{pname}\""));
+                        c.show_toast(&trf!("imported-profile", name = pname.as_str()));
                     } else {
-                        c.show_toast(&format!("Imported \"{pname}\" (unsafe directives ignored)"));
+                        c.show_toast(&trf!(
+                            "imported-profile-with-warnings",
+                            name = pname.as_str()
+                        ));
                     }
                 }
                 Err(e) => {
-                    c.show_toast(&format!("Import failed: {e}"));
+                    c.show_toast(&trf!("import-failed", error = e.to_string()));
                 }
             }
         });
@@ -1147,7 +1156,7 @@ impl MainController {
         {
             let mut st = self.state.borrow_mut();
             if let Err(e) = st.store.save_profile(&profile) {
-                self.show_toast(&format!("Failed to save profile: {e}"));
+                self.show_toast(&trf!("save-profile-failed", error = e.to_string()));
                 return;
             }
             st.profiles = st.store.list_profiles().unwrap_or_default();
@@ -1164,7 +1173,7 @@ impl MainController {
         self.view().nav_view.pop();
         self.refresh_ui();
         self.sync_tray();
-        self.show_toast(&format!("Saved \"{pname}\""));
+        self.show_toast(&trf!("saved-profile", name = pname.as_str()));
     }
 
     fn edit_profile(self: &Rc<Self>, id: Uuid) {
@@ -1189,9 +1198,9 @@ impl MainController {
                 drop(st);
                 self.refresh_ui();
                 self.sync_tray();
-                self.show_toast("Profile duplicated");
+                self.show_toast(&tr("profile-duplicated"));
             }
-            Err(e) => self.show_toast(&format!("Duplicate failed: {e}")),
+            Err(e) => self.show_toast(&trf!("duplicate-failed", error = e.to_string())),
         }
     }
 
@@ -1203,13 +1212,13 @@ impl MainController {
             .iter()
             .find(|p| p.id == id)
             .map(|p| p.name.clone())
-            .unwrap_or_else(|| "this profile".into());
+            .unwrap_or_else(|| tr("this-profile"));
 
         let dialog = adw::AlertDialog::builder()
-            .heading("Delete Profile?")
-            .body(format!("Remove \"{name}\" and its saved credentials?"))
+            .heading(tr("delete-profile-title"))
+            .body(trf!("delete-profile-body", name = name))
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        dialog.add_responses(&[("cancel", &tr("cancel")), ("delete", &tr("delete"))]);
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -1227,7 +1236,7 @@ impl MainController {
         {
             let mut st = self.state.borrow_mut();
             if let Err(e) = st.store.delete_profile(id) {
-                self.show_toast(&format!("Delete failed: {e}"));
+                self.show_toast(&trf!("delete-failed", error = e.to_string()));
                 return;
             }
             st.profiles = st.store.list_profiles().unwrap_or_default();
@@ -1245,7 +1254,7 @@ impl MainController {
         });
         self.refresh_ui();
         self.sync_tray();
-        self.show_toast("Profile deleted");
+        self.show_toast(&tr("profile-deleted"));
     }
 
     fn go_home(&self) {
@@ -1283,7 +1292,7 @@ impl MainController {
             }),
             Rc::new(move || {
                 if let Some(c) = weak.upgrade() {
-                    c.show_toast("Logs copied to clipboard");
+                    c.show_toast(&tr("logs-copied"));
                 }
             }),
         );
@@ -1306,7 +1315,7 @@ impl MainController {
         let content = {
             let st = self.state.borrow();
             if st.logs.is_empty() {
-                self.show_toast("No logs to export");
+                self.show_toast(&tr("no-logs-to-export"));
                 return;
             }
             format_logs_for_export(&st.logs, env!("CARGO_PKG_VERSION"), now)
@@ -1315,12 +1324,12 @@ impl MainController {
         let default_name = format!("cat-vpn-logs-{}.log", format_utc_filename_timestamp(now));
 
         let log_filter = gtk4::FileFilter::new();
-        log_filter.set_name(Some("Log Files (*.log, *.txt)"));
+        log_filter.set_name(Some(&tr("log-files-filter")));
         log_filter.add_pattern("*.log");
         log_filter.add_pattern("*.txt");
 
         let all_filter = gtk4::FileFilter::new();
-        all_filter.set_name(Some("All Files (*)"));
+        all_filter.set_name(Some(&tr("all-files-filter")));
         all_filter.add_pattern("*");
 
         let filters = gio::ListStore::new::<gtk4::FileFilter>();
@@ -1328,7 +1337,8 @@ impl MainController {
         filters.append(&all_filter);
 
         let dialog = gtk4::FileDialog::builder()
-            .title("Export Connection Logs")
+            .title(tr("export-connection-logs"))
+            .accept_label(tr("save-file"))
             .modal(true)
             .initial_name(&default_name)
             .filters(&filters)
@@ -1353,10 +1363,10 @@ impl MainController {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("logs.log");
-                    c.show_toast(&format!("Logs exported to {filename}"));
+                    c.show_toast(&trf!("logs-exported", filename = filename));
                 }
                 Err(e) => {
-                    c.show_toast(&format!("Export failed: {e}"));
+                    c.show_toast(&trf!("export-failed", error = e.to_string()));
                 }
             }
         });
@@ -1470,14 +1480,7 @@ impl MainController {
     }
 
     fn open_about(&self) {
-        let about = adw::AboutDialog::builder()
-            .application_name("Cat VPN")
-            .application_icon("io.github.catvpn")
-            .version(env!("CARGO_PKG_VERSION"))
-            .comments("Lightweight GTK4 + Libadwaita VPN client for OpenVPN and WireGuard.")
-            .license_type(gtk4::License::MitX11)
-            .build();
-        about.present(Some(&self.view().window));
+        crate::ui::about_dialog::present(&self.view().window);
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use crate::secrets::{load_secret, KIND_KEY_PASSPHRASE, KIND_PASSWORD};
 use crate::ui::tokens;
 use cat_vpn_core::{parse_ovpn_summary, AuthMode, OpenVpnConfig, TlsKeyMode, TransportProto};
@@ -44,20 +45,22 @@ impl OpenVpnForm {
         rt_handle: &tokio::runtime::Handle,
         on_error: &Rc<dyn Fn(String)>,
     ) -> Self {
-        let conn_group = adw::PreferencesGroup::builder().title("Connection").build();
-        let host_row = adw::EntryRow::builder().title("Server Address").build();
+        let conn_group = adw::PreferencesGroup::builder()
+            .title(tr("connection"))
+            .build();
+        let host_row = adw::EntryRow::builder().title(tr("server-address")).build();
         host_row.set_text(&initial.remote_host);
 
         let port_adj =
             gtk4::Adjustment::new(f64::from(initial.remote_port), 1.0, 65535.0, 1.0, 10.0, 0.0);
         let port_row = adw::SpinRow::builder()
-            .title("Port")
+            .title(tr("port"))
             .adjustment(&port_adj)
             .build();
 
         let transport_model = gtk4::StringList::new(&["UDP", "TCP"]);
         let transport_row = adw::ComboRow::builder()
-            .title("Protocol")
+            .title(tr("protocol"))
             .model(&transport_model)
             .selected(initial.transport.to_index())
             .build();
@@ -66,9 +69,7 @@ impl OpenVpnForm {
             host_row.set_sensitive(false);
             port_row.set_sensitive(false);
             transport_row.set_sensitive(false);
-            conn_group.set_description(Some(
-                "Connection parameters come from the imported .ovpn file.",
-            ));
+            conn_group.set_description(Some(&tr("imported-parameters")));
         }
         conn_group.add(&host_row);
         conn_group.add(&port_row);
@@ -76,43 +77,43 @@ impl OpenVpnForm {
         prefs_page.add(&conn_group);
 
         let auth_group = adw::PreferencesGroup::builder()
-            .title("Authentication")
+            .title(tr("authentication"))
             .build();
 
         let auth_model = gtk4::StringList::new(&[
-            "WEB_AUTH / SAML (Browser SSO)",
-            "Username & Password",
-            "Certificate (mTLS)",
-            "User/Pass + Certificate",
+            &tr("auth-sso"),
+            &tr("auth-user-pass"),
+            &tr("auth-certificate"),
+            &tr("auth-combined"),
         ]);
         let auth_mode_row = adw::ComboRow::builder()
-            .title("Auth Mode")
+            .title(tr("auth-mode"))
             .model(&auth_model)
             .selected(initial.auth_mode.to_index())
             .build();
 
         let aws_saml_row = adw::SwitchRow::builder()
             .title("AWS Client VPN SAML")
-            .subtitle("Enable auth-federate localhost callback")
+            .subtitle(tr("aws-callback"))
             .active(initial.is_aws_saml)
             .build();
 
         let sso_skip_row = adw::SwitchRow::builder()
-            .title("Skip Initial Credentials for Web SSO")
-            .subtitle("Jump straight to browser WEB_AUTH when server supports it")
+            .title(tr("skip-initial-credentials"))
+            .subtitle(tr("skip-initial-credentials-hint"))
             .active(initial.sso_skip_initial_auth)
             .build();
 
-        let username_row = adw::EntryRow::builder().title("Username").build();
+        let username_row = adw::EntryRow::builder().title(tr("username")).build();
         if let Some(ref u) = initial.username {
             username_row.set_text(u);
         }
 
         let password_row = adw::PasswordEntryRow::builder()
-            .title("Password (Keyring)")
+            .title(tr("password-keyring"))
             .build();
         let key_pass_row = adw::PasswordEntryRow::builder()
-            .title("Private Key Passphrase (Optional)")
+            .title(tr("key-passphrase-optional"))
             .build();
 
         if is_edit {
@@ -150,26 +151,32 @@ impl OpenVpnForm {
         let tls_pem = Rc::new(RefCell::new(initial.tls_key_pem.clone()));
 
         let certs_group = adw::PreferencesGroup::builder()
-            .title("Certificates & TLS")
+            .title(gtk4::glib::markup_escape_text(&tr("certificates-tls")))
             .build();
 
-        let ca_row = create_file_picker_row(window, "CA Certificate", ca_pem.clone(), on_error);
-        let cert_row =
-            create_file_picker_row(window, "Client Certificate", cert_pem.clone(), on_error);
+        let ca_row =
+            create_file_picker_row(window, &tr("ca-certificate"), ca_pem.clone(), on_error);
+        let cert_row = create_file_picker_row(
+            window,
+            &tr("client-certificate"),
+            cert_pem.clone(),
+            on_error,
+        );
         let key_row =
-            create_file_picker_row(window, "Client Private Key", key_pem.clone(), on_error);
+            create_file_picker_row(window, &tr("client-private-key"), key_pem.clone(), on_error);
 
-        let tls_mode_model = gtk4::StringList::new(&["None", "tls-auth", "tls-crypt"]);
+        let tls_mode_model = gtk4::StringList::new(&[&tr("none"), "tls-auth", "tls-crypt"]);
         let tls_mode_row = adw::ComboRow::builder()
-            .title("TLS Key Mode")
+            .title(tr("tls-key-mode"))
             .model(&tls_mode_model)
             .selected(initial.tls_key_mode.to_index())
             .build();
-        let tls_key_row = create_file_picker_row(window, "TLS Key File", tls_pem.clone(), on_error);
+        let tls_key_row =
+            create_file_picker_row(window, &tr("tls-key-file"), tls_pem.clone(), on_error);
 
-        let dir_model = gtk4::StringList::new(&["0", "1", "Unset"]);
+        let dir_model = gtk4::StringList::new(&["0", "1", &tr("unset")]);
         let tls_dir_row = adw::ComboRow::builder()
-            .title("Key Direction")
+            .title(tr("key-direction"))
             .model(&dir_model)
             .selected(match initial.tls_key_direction {
                 Some(0) => 0,
@@ -186,8 +193,10 @@ impl OpenVpnForm {
         certs_group.add(&tls_dir_row);
         prefs_page.add(&certs_group);
 
-        let adv_group = adw::PreferencesGroup::builder().title("Advanced").build();
-        let ciphers_row = adw::EntryRow::builder().title("Data Ciphers").build();
+        let adv_group = adw::PreferencesGroup::builder()
+            .title(tr("advanced"))
+            .build();
+        let ciphers_row = adw::EntryRow::builder().title(tr("data-ciphers")).build();
         if let Some(ref c) = initial.data_ciphers {
             ciphers_row.set_text(c);
         }
@@ -213,16 +222,16 @@ impl OpenVpnForm {
             .build();
 
         let custom_row = adw::ExpanderRow::builder()
-            .title(if is_imported {
-                "Imported .ovpn Content"
+            .title(tr(if is_imported {
+                "imported-openvpn-content"
             } else {
-                "Custom OpenVPN Directives"
-            })
-            .subtitle(if is_imported {
-                "View or adjust raw configuration"
+                "custom-openvpn-directives"
+            }))
+            .subtitle(tr(if is_imported {
+                "raw-config-hint"
             } else {
-                "Optional extra directives"
-            })
+                "optional-directives-hint"
+            }))
             .build();
         custom_row.add_row(&custom_scroll);
 
@@ -391,18 +400,19 @@ fn create_file_picker_row(
     on_error: &Rc<dyn Fn(String)>,
 ) -> adw::ActionRow {
     let subtitle = match target.borrow().as_ref() {
-        Some(pem) if !pem.trim().is_empty() => format!("Loaded ({} bytes)", pem.len()),
-        _ => "Not selected".to_string(),
+        Some(pem) if !pem.trim().is_empty() => trf!("file-loaded", bytes = pem.len()),
+        _ => tr("file-not-selected"),
     };
 
     let row = adw::ActionRow::builder()
+        .use_markup(false)
         .title(title)
         .subtitle(&subtitle)
         .activatable(true)
         .build();
 
     let choose_btn = gtk4::Button::builder()
-        .label("Choose…")
+        .label(tr("choose-file"))
         .valign(gtk4::Align::Center)
         .build();
     row.add_suffix(&choose_btn);
@@ -417,7 +427,8 @@ fn create_file_picker_row(
             return;
         };
         let dialog = gtk4::FileDialog::builder()
-            .title(format!("Select {title_owned}"))
+            .title(trf!("select-file", title = title_owned.as_str()))
+            .accept_label(tr("open-file"))
             .modal(true)
             .build();
 
@@ -436,12 +447,15 @@ fn create_file_picker_row(
                     let len = content.len();
                     *target_ref.borrow_mut() = Some(content);
                     if let Some(r) = row_ref.upgrade() {
-                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-                        r.set_subtitle(&format!("{name} ({len} bytes)"));
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map_or_else(|| tr("generic-file"), str::to_owned);
+                        r.set_subtitle(&trf!("file-bytes", name = name, bytes = len));
                     }
                 }
-                Ok(_) => err_cb("Selected file is empty".to_string()),
-                Err(e) => err_cb(format!("Failed to read file: {e}")),
+                Ok(_) => err_cb(tr("selected-file-empty")),
+                Err(e) => err_cb(trf!("read-file-failed", error = e.to_string())),
             }
         });
     };
