@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::traffic_history::{Rates, TrafficHistory, HISTORY_LEN};
 use crate::ui::tokens;
 use gtk4::{cairo, prelude::*};
@@ -45,7 +46,7 @@ impl TrafficChart {
         let drawing = gtk4::DrawingArea::builder()
             .content_height(tokens::TRAFFIC_CHART_HEIGHT)
             .hexpand(true)
-            .tooltip_text("Recent download (blue) and upload (green) rates")
+            .tooltip_text(tr("traffic-tooltip"))
             .build();
         let draw_history = Rc::clone(&history);
         drawing.set_draw_func(move |_, cr, width, height| {

@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use crate::ui::tokens;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -7,12 +8,12 @@ use std::time::Duration;
 
 const ROTATION_INTERVAL: Duration = Duration::from_secs(5);
 const TIPS: [&str; 6] = [
-    "Use + to add a VPN.",
-    "Connect multiple VPNs at once.",
-    "Use ⋯ to edit or duplicate a profile.",
-    "Expand a VPN to see its traffic.",
-    "Check Connection Logs for errors.",
-    "Use the tray for quick access.",
+    "tip-add",
+    "tip-multiple",
+    "tip-profiles",
+    "tip-details",
+    "tip-logs",
+    "tip-tray",
 ];
 
 pub(super) struct DashboardStatus {
@@ -35,7 +36,7 @@ impl DashboardStatus {
             .build();
         let tips = TIPS.map(|text| {
             let label = gtk4::Label::builder()
-                .label(text)
+                .label(tr(text))
                 .xalign(0.0)
                 .ellipsize(gtk4::pango::EllipsizeMode::End)
                 .css_classes(["dim-label"])
@@ -89,7 +90,7 @@ impl DashboardStatus {
             let slot = 1 - self.count_slot.get();
             self.count_slot.set(slot);
             let label = &self.counts[slot];
-            label.set_text(&format!("{count} connected"));
+            label.set_text(&trf!("connected-count", count = count));
             self.widget.set_visible_child(label);
         }
         self.restart_timer();

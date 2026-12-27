@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::ui::tokens;
 use gtk4::prelude::*;
 use std::rc::Rc;
@@ -50,7 +51,7 @@ impl NavDrawer {
             .css_classes(["heading"])
             .build();
         let brand_sub = gtk4::Label::builder()
-            .label("VPN Connection Manager")
+            .label(tr("vpn-manager"))
             .xalign(0.0)
             .css_classes(["dim-label", "caption"])
             .build();
@@ -59,7 +60,7 @@ impl NavDrawer {
 
         let close_btn = gtk4::Button::builder()
             .icon_name("window-close-symbolic")
-            .tooltip_text("Close Menu")
+            .tooltip_text(tr("close-menu"))
             .css_classes(["flat"])
             .valign(gtk4::Align::Center)
             .build();
@@ -81,16 +82,16 @@ impl NavDrawer {
             .css_classes(["navigation-sidebar"])
             .build();
 
-        let (row_home, _) = build_nav_row("main", "go-home-symbolic", "Home", false);
+        let (row_home, _) = build_nav_row("main", "go-home-symbolic", &tr("back-home"), false);
         let (row_logs, logs_badge_opt) = build_nav_row(
             "logs",
             "utilities-terminal-symbolic",
-            "Connection Logs",
+            &tr("connection-logs"),
             true,
         );
         let (row_settings, _) =
-            build_nav_row("settings", "emblem-system-symbolic", "Settings", false);
-        let (row_about, _) = build_nav_row("about", "help-about-symbolic", "About Cat VPN", false);
+            build_nav_row("settings", "emblem-system-symbolic", &tr("settings"), false);
+        let (row_about, _) = build_nav_row("about", "help-about-symbolic", &tr("about"), false);
 
         let logs_badge = logs_badge_opt.expect("logs row badge exists");
 
@@ -143,7 +144,7 @@ impl NavDrawer {
             .build();
 
         let import_btn = gtk4::Button::builder()
-            .label("Import From File…")
+            .label(tr("import-file-action"))
             .css_classes(["suggested-action", "pill"])
             .hexpand(true)
             .build();
@@ -157,7 +158,7 @@ impl NavDrawer {
         }
 
         let add_btn = gtk4::Button::builder()
-            .label("Add Manually…")
+            .label(tr("add-manually"))
             .css_classes(["flat"])
             .hexpand(true)
             .build();

@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::tray::TrayProfileItem;
 use cat_vpn_core::ConnectionState;
 use std::collections::HashMap;
@@ -351,12 +352,12 @@ impl GlobalMenuServer {
 
 fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> MenuNode {
     let connect_label = match state {
-        ConnectionState::Connected => "Disconnect",
-        ConnectionState::Disconnecting => "Disconnecting…",
+        ConnectionState::Connected => "disconnect",
+        ConnectionState::Disconnecting => "disconnecting",
         ConnectionState::Connecting
         | ConnectionState::WaitingForBrowserAuth
-        | ConnectionState::Reconnecting => "Cancel Connection",
-        ConnectionState::Disconnected | ConnectionState::Error => "Connect",
+        | ConnectionState::Reconnecting => "cancel-connection",
+        ConnectionState::Disconnected | ConnectionState::Error => "connect",
     };
     let can_toggle = state.is_active() || !profiles.is_empty();
 
@@ -378,25 +379,25 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
         })
         .collect();
 
-    let mut file_import_props = base_item_props("Import From File…", true);
+    let mut file_import_props = base_item_props(&tr("import-file-action"), true);
     file_import_props.insert("shortcut".into(), owned_shortcut(&["Control", "o"]));
 
-    let mut file_add_props = base_item_props("Add Manually…", true);
+    let mut file_add_props = base_item_props(&tr("add-manually"), true);
     file_add_props.insert("shortcut".into(), owned_shortcut(&["Control", "n"]));
 
-    let mut file_quit_props = base_item_props("Quit", true);
+    let mut file_quit_props = base_item_props(&tr("quit"), true);
     file_quit_props.insert("shortcut".into(), owned_shortcut(&["Control", "q"]));
 
-    let mut logs_props = base_item_props("Connection Logs", true);
+    let mut logs_props = base_item_props(&tr("connection-logs"), true);
     logs_props.insert("shortcut".into(), owned_shortcut(&["Control", "l"]));
 
-    let mut export_logs_props = base_item_props("Export Logs…", true);
+    let mut export_logs_props = base_item_props(&tr("export-logs"), true);
     export_logs_props.insert("shortcut".into(), owned_shortcut(&["Control", "e"]));
 
-    let mut settings_props = base_item_props("Settings", true);
+    let mut settings_props = base_item_props(&tr("settings"), true);
     settings_props.insert("shortcut".into(), owned_shortcut(&["Control", "comma"]));
 
-    let mut profiles_sub_props = base_item_props("Profiles", !profiles.is_empty());
+    let mut profiles_sub_props = base_item_props(&tr("profiles"), !profiles.is_empty());
     profiles_sub_props.insert("children-display".into(), owned_str("submenu"));
 
     MenuNode {
@@ -405,7 +406,7 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
         children: vec![
             MenuNode {
                 id: ID_FILE,
-                props: submenu_props("_File"),
+                props: submenu_props(&tr("menu-file")),
                 children: vec![
                     MenuNode {
                         id: ID_FILE_IMPORT,
@@ -431,11 +432,11 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
             },
             MenuNode {
                 id: ID_CONNECTION,
-                props: submenu_props("_Connection"),
+                props: submenu_props(&tr("menu-connection")),
                 children: vec![
                     MenuNode {
                         id: ID_CONN_TOGGLE,
-                        props: base_item_props(connect_label, can_toggle),
+                        props: base_item_props(&tr(connect_label), can_toggle),
                         children: Vec::new(),
                     },
                     MenuNode {
@@ -462,7 +463,7 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
             },
             MenuNode {
                 id: ID_VIEW,
-                props: submenu_props("_View"),
+                props: submenu_props(&tr("menu-view")),
                 children: vec![MenuNode {
                     id: ID_VIEW_SETTINGS,
                     props: settings_props,
@@ -471,10 +472,10 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
             },
             MenuNode {
                 id: ID_HELP,
-                props: submenu_props("_Help"),
+                props: submenu_props(&tr("menu-help")),
                 children: vec![MenuNode {
                     id: ID_HELP_ABOUT,
-                    props: base_item_props("About Cat VPN", true),
+                    props: base_item_props(&tr("about"), true),
                     children: Vec::new(),
                 }],
             },

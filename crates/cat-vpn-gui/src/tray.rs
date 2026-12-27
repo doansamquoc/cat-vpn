@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use cat_vpn_core::ConnectionState;
 use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
 use ksni::{Handle, MenuItem, Tray, TrayMethods};
@@ -36,15 +37,15 @@ impl Tray for CatTray {
 
     fn title(&self) -> String {
         match (&self.state, &self.active_profile_name) {
-            (ConnectionState::Connected, Some(name)) => format!("Cat VPN — Connected ({name})"),
-            (ConnectionState::WaitingForBrowserAuth, _) => {
-                "Cat VPN — Waiting for Browser Sign-in".into()
+            (ConnectionState::Connected, Some(name)) => {
+                trf!("tray-connected", profile = name.as_str())
             }
+            (ConnectionState::WaitingForBrowserAuth, _) => tr("tray-sign-in"),
             (ConnectionState::Connecting | ConnectionState::Reconnecting, Some(name)) => {
-                format!("Cat VPN — Connecting ({name})")
+                trf!("tray-connecting", profile = name.as_str())
             }
-            (ConnectionState::Disconnecting, _) => "Cat VPN — Disconnecting".into(),
-            _ => "Cat VPN — Disconnected".into(),
+            (ConnectionState::Disconnecting, _) => tr("tray-disconnecting"),
+            _ => tr("tray-disconnected"),
         }
     }
 
@@ -58,20 +59,20 @@ impl Tray for CatTray {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let toggle_label = if self.window_visible {
-            "Hide Cat VPN"
+            "hide-window"
         } else {
-            "Show Cat VPN"
+            "show-window"
         };
 
         let connect_label = if self.state.is_active() {
-            "Disconnect All"
+            "disconnect-all"
         } else {
-            "Connect"
+            "connect"
         };
         let profiles_label = if self.connected_count == 0 {
-            "Profiles".into()
+            tr("profiles")
         } else {
-            format!("Profiles ({} connected)", self.connected_count)
+            trf!("tray-profiles-count", count = self.connected_count)
         };
         let has_profiles = !self.profiles.is_empty();
 
@@ -93,7 +94,7 @@ impl Tray for CatTray {
 
         vec![
             MenuItem::Standard(StandardItem {
-                label: toggle_label.into(),
+                label: tr(toggle_label),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.try_send(TrayCommand::ToggleWindow);
                 }),
@@ -101,7 +102,7 @@ impl Tray for CatTray {
             }),
             MenuItem::Separator,
             MenuItem::Standard(StandardItem {
-                label: connect_label.into(),
+                label: tr(connect_label),
                 enabled: self.state.is_active() || has_profiles,
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.try_send(TrayCommand::ConnectOrDisconnect);
@@ -116,7 +117,7 @@ impl Tray for CatTray {
             }),
             MenuItem::Separator,
             MenuItem::Standard(StandardItem {
-                label: "Quit".into(),
+                label: tr("quit"),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.try_send(TrayCommand::Quit);
                 }),

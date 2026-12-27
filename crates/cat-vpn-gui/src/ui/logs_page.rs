@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::ui::menu;
 use cat_vpn_core::LogEntry;
 use gtk4::gio;
@@ -60,20 +61,20 @@ impl LogsPage {
         actions.add_action(&clear);
 
         let (popover, menu_items) = menu::menu_popover();
-        let latest_btn = menu::menu_item_button("Jump to Latest", false);
+        let latest_btn = menu::menu_item_button(&tr("jump-to-latest"), false);
         menu::connect_action_item(&latest_btn, &popover, &latest);
-        let export_btn = menu::menu_item_button("Export Logs…", false);
+        let export_btn = menu::menu_item_button(&tr("export-logs"), false);
         menu::connect_action_item(&export_btn, &popover, &export);
-        let copy_btn = menu::menu_item_button("Copy Logs", false);
+        let copy_btn = menu::menu_item_button(&tr("copy-logs"), false);
         menu::connect_action_item(&copy_btn, &popover, &copy);
-        let clear_btn = menu::menu_item_button("Clear Logs", true);
+        let clear_btn = menu::menu_item_button(&tr("clear-logs"), true);
         menu::connect_action_item(&clear_btn, &popover, &clear);
         menu_items.append(&latest_btn);
         menu_items.append(&export_btn);
         menu_items.append(&copy_btn);
         menu_items.append(&clear_btn);
 
-        let actions_btn = menu::menu_button("view-more-symbolic", "Log Actions", &popover);
+        let actions_btn = menu::menu_button("view-more-symbolic", &tr("log-actions"), &popover);
         header.pack_end(&actions_btn);
         toolbar_view.add_top_bar(&header);
 
@@ -101,7 +102,7 @@ impl LogsPage {
         toolbar_view.set_content(Some(&scrolled));
 
         let page = adw::NavigationPage::builder()
-            .title("Connection Logs")
+            .title(tr("connection-logs"))
             .tag("logs")
             .child(&toolbar_view)
             .build();

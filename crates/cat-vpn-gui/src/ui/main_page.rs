@@ -1,8 +1,9 @@
+use crate::i18n::{tr, trf};
 use crate::traffic_history::TrafficHistory;
 use crate::ui::dashboard_status::DashboardStatus;
 use crate::ui::traffic_chart::TrafficChart;
 use crate::ui::{menu, tokens};
-use cat_vpn_core::{ConnectionState, StatusSnapshot, VpnProfile};
+use cat_vpn_core::{AuthMode, ConnectionState, ProtocolConfig, StatusSnapshot, VpnProfile};
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -67,7 +68,7 @@ impl MainPage {
 
         let menu_btn = gtk4::Button::builder()
             .icon_name("open-menu-symbolic")
-            .tooltip_text("Menu")
+            .tooltip_text(tr("menu"))
             .css_classes(["flat"])
             .build();
         {
@@ -79,10 +80,10 @@ impl MainPage {
 
         let (add_popover, add_items) = menu::menu_popover();
         for (label, callback) in [
-            ("Import From File…", &callbacks.on_import_profile),
-            ("Add Manually…", &callbacks.on_add_manual),
+            ("import-file-action", &callbacks.on_import_profile),
+            ("add-manually", &callbacks.on_add_manual),
         ] {
-            let item = menu::menu_item_button(label, false);
+            let item = menu::menu_item_button(&tr(label), false);
             let popover = add_popover.downgrade();
             let cb = Rc::clone(callback);
             item.connect_clicked(move |_| {
@@ -93,11 +94,11 @@ impl MainPage {
             });
             add_items.append(&item);
         }
-        let add_btn = menu::menu_button("list-add-symbolic", "Add VPN Profile", &add_popover);
+        let add_btn = menu::menu_button("list-add-symbolic", &tr("add-profile"), &add_popover);
 
         let about_btn = gtk4::Button::builder()
             .icon_name("help-about-symbolic")
-            .tooltip_text("About Cat VPN")
+            .tooltip_text(tr("about"))
             .css_classes(["flat"])
             .build();
         {
@@ -129,8 +130,8 @@ impl MainPage {
 
         let empty_status = adw::StatusPage::builder()
             .icon_name("network-vpn-symbolic")
-            .title("No VPN Profiles")
-            .description("Import a VPN profile or add one manually.")
+            .title(tr("empty-profiles"))
+            .description(tr("empty-profiles-hint"))
             .vexpand(true)
             .margin_start(tokens::PAGE_MARGIN)
             .margin_end(tokens::PAGE_MARGIN)
@@ -144,11 +145,11 @@ impl MainPage {
             .halign(gtk4::Align::Center)
             .build();
         let empty_import_btn = gtk4::Button::builder()
-            .label("Import From File…")
+            .label(tr("import-file-action"))
             .css_classes(["suggested-action", "pill"])
             .build();
         let empty_add_btn = gtk4::Button::builder()
-            .label("Add Manually…")
+            .label(tr("add-manually"))
             .css_classes(["pill"])
             .build();
         {
@@ -341,15 +342,16 @@ impl MainPage {
             actions.append(&menu_btn);
             if connected {
                 let (icon, tooltip) = if expanded {
-                    ("pan-up-symbolic", "Hide Connection Details")
+                    ("pan-up-symbolic", "hide-details")
                 } else {
-                    ("pan-down-symbolic", "Show Connection Details")
+                    ("pan-down-symbolic", "show-details")
                 };
+                let tooltip = tr(tooltip);
                 let details_btn = gtk4::Button::builder()
                     .icon_name(icon)
-                    .tooltip_text(tooltip)
+                    .tooltip_text(&tooltip)
                     .build();
-                details_btn.update_property(&[gtk4::accessible::Property::Label(tooltip)]);
+                details_btn.update_property(&[gtk4::accessible::Property::Label(&tooltip)]);
                 details_btn.update_state(&[gtk4::accessible::State::Expanded(Some(expanded))]);
                 let cb = Rc::clone(&self.callbacks.on_toggle_details);
                 details_btn.connect_clicked(move |_| cb(pid));
@@ -378,9 +380,9 @@ impl MainPage {
     fn build_profile_row_menu(&self, pid: Uuid) -> gtk4::MenuButton {
         let (popover, vbox) = menu::menu_popover();
 
-        let edit_btn = menu::menu_item_button("Edit", false);
-        let dup_btn = menu::menu_item_button("Duplicate", false);
-        let del_btn = menu::menu_item_button("Delete", true);
+        let edit_btn = menu::menu_item_button(&tr("edit"), false);
+        let dup_btn = menu::menu_item_button(&tr("duplicate"), false);
+        let del_btn = menu::menu_item_button(&tr("delete"), true);
 
         {
             let pop = popover.downgrade();
@@ -417,7 +419,7 @@ impl MainPage {
         vbox.append(&dup_btn);
         vbox.append(&del_btn);
 
-        menu::menu_button("view-more-symbolic", "Profile Actions", &popover)
+        menu::menu_button("view-more-symbolic", &tr("profile-actions"), &popover)
     }
 
     fn build_details(&self, profile_id: Uuid) -> (gtk4::Box, DetailWidgets) {
@@ -431,8 +433,8 @@ impl MainPage {
             .spacing(tokens::SPACE_6)
             .homogeneous(true)
             .build();
-        let (ip_col, ip_value) = build_metric_tile("VPN IP", "—");
-        let (uptime_col, uptime_value) = build_metric_tile("Duration", "00:00");
+        let (ip_col, ip_value) = build_metric_tile(&tr("ip-address"), "—");
+        let (uptime_col, uptime_value) = build_metric_tile(&tr("duration"), "00:00");
         let (traffic_col, traffic_value) = build_metric_tile("↓ / ↑", "0 B / 0 B");
         metrics_box.append(&ip_col);
         metrics_box.append(&uptime_col);
@@ -481,9 +483,12 @@ impl MainPage {
             return;
         }
 
-        let ip = snapshot.vpn_ip.as_deref().unwrap_or("Assigned");
+        let ip = snapshot
+            .vpn_ip
+            .as_deref()
+            .map_or_else(|| tr("assigned"), str::to_owned);
         if details.ip_value.text() != ip {
-            details.ip_value.set_text(ip);
+            details.ip_value.set_text(&ip);
         }
         let traffic = format!(
             "{} / {}",
@@ -507,21 +512,21 @@ enum ProfileAction {
 }
 
 impl ProfileAction {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Connect => "Connect",
-            Self::Connecting => "Connecting",
-            Self::Disconnect | Self::Disconnecting => "Disconnect",
-        }
+    fn label(self) -> String {
+        tr(match self {
+            Self::Connect => "connect",
+            Self::Connecting => "connecting",
+            Self::Disconnect | Self::Disconnecting => "disconnect",
+        })
     }
 
-    fn tooltip(self) -> &'static str {
-        match self {
-            Self::Connect => "Connect",
-            Self::Connecting => "Cancel connection",
-            Self::Disconnect => "Disconnect",
-            Self::Disconnecting => "Disconnecting…",
-        }
+    fn tooltip(self) -> String {
+        tr(match self {
+            Self::Connect => "connect",
+            Self::Connecting => "cancel-connection",
+            Self::Disconnect => "disconnect",
+            Self::Disconnecting => "disconnecting",
+        })
     }
 }
 
@@ -582,21 +587,58 @@ fn build_profile_prefix(state: Option<ConnectionState>) -> gtk4::Widget {
 }
 
 fn profile_subtitle(profile: &VpnProfile, session: Option<&StatusSnapshot>) -> String {
+    let protocol = profile.protocol.display_name();
+    let subtitle = match &profile.config {
+        ProtocolConfig::OpenVpn(ovpn) => {
+            let remote = ovpn.remote_host.trim();
+            let host = if remote.is_empty() {
+                tr("custom-remote")
+            } else {
+                remote.to_owned()
+            };
+            let port = ovpn.remote_port;
+            let auth = tr(match ovpn.auth_mode {
+                AuthMode::WebAuthSaml => "auth-sso-short",
+                AuthMode::UserPass => "auth-user-pass-short",
+                AuthMode::Certificate => "auth-certificate-short",
+                AuthMode::UserPassCert => "auth-combined-short",
+            });
+            format!("{protocol} • {host}:{port} • {auth}")
+        }
+        ProtocolConfig::WireGuard(wg) => {
+            let endpoint = wg.endpoint.trim();
+            let endpoint = if endpoint.is_empty() {
+                tr("no-endpoint")
+            } else {
+                endpoint.to_owned()
+            };
+            let address = wg
+                .addresses
+                .first()
+                .cloned()
+                .unwrap_or_else(|| tr("unassigned"));
+            format!("{protocol} • {endpoint} • {address}")
+        }
+    };
     let Some(session) = session else {
-        return profile.subtitle();
+        return subtitle;
     };
     let status = match session.state {
-        ConnectionState::Disconnected => return profile.subtitle(),
+        ConnectionState::Disconnected => return subtitle,
+        ConnectionState::Connecting => tr("connecting-progress"),
+        ConnectionState::WaitingForBrowserAuth => tr("waiting-sign-in"),
+        ConnectionState::Connected => tr("connected"),
         ConnectionState::Error => session
             .error_message
             .clone()
-            .unwrap_or_else(|| session.state.display_title().into()),
+            .unwrap_or_else(|| tr("connection-failed")),
         ConnectionState::Reconnecting if session.reconnect_attempt > 0 => {
-            format!("Reconnecting (attempt {})…", session.reconnect_attempt)
+            trf!("profile-retry", attempt = session.reconnect_attempt)
         }
-        _ => session.state.display_title().to_string(),
+        ConnectionState::Reconnecting => tr("reconnecting"),
+        ConnectionState::Disconnecting => tr("disconnecting"),
     };
-    format!("{} • {status}", profile.subtitle())
+    format!("{subtitle} • {status}")
 }
 
 fn details_matches(details: &DetailWidgets, snapshot: &StatusSnapshot) -> bool {
