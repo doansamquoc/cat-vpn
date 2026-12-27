@@ -478,3 +478,91 @@ fn focused_status_tracks_expanded_profile_or_latest_active_session() {
         StatusSnapshot::default()
     );
 }
+
+#[test]
+fn session_notifications_name_disconnected_and_errored_vpns_per_session() {
+    let office_profile = VpnProfile::new_manual("Office".into(), Default::default());
+    let home_profile = VpnProfile::new_manual("Home".into(), Default::default());
+    let profiles = vec![office_profile.clone(), home_profile.clone()];
+
+    let office = StatusSnapshot {
+        session_id: 1,
+        state: ConnectionState::Connected,
+        profile_id: Some(office_profile.id.to_string()),
+        profile_name: Some("Office".into()),
+        ..Default::default()
+    };
+    let home = StatusSnapshot {
+        session_id: 2,
+        state: ConnectionState::Connected,
+        profile_id: Some(home_profile.id.to_string()),
+        profile_name: None,
+        ..Default::default()
+    };
+
+    // Disconnecting Office while Home stays connected still notifies for Office.
+    let old_map = BTreeMap::from([(1, office.clone()), (2, home.clone())]);
+    let new_map = BTreeMap::from([(2, home.clone())]);
+    assert_eq!(
+        session_notifications(&old_map, &new_map, &profiles),
+        vec![(
+            1,
+            "Cat VPN Disconnected".to_owned(),
+            "Disconnected from Office".to_owned(),
+        )]
+    );
+
+    // Simultaneous disconnect emits distinct per-session notifications and resolves missing profile_name.
+    let all_removed = session_notifications(&old_map, &BTreeMap::new(), &profiles);
+    assert_eq!(
+        all_removed,
+        vec![
+            (
+                1,
+                "Cat VPN Disconnected".to_owned(),
+                "Disconnected from Office".to_owned(),
+            ),
+            (
+                2,
+                "Cat VPN Disconnected".to_owned(),
+                "Disconnected from Home".to_owned(),
+            ),
+        ]
+    );
+    assert_eq!(notification_id_for_session(1), "cat-vpn-session-1");
+    assert_eq!(notification_id_for_session(2), "cat-vpn-session-2");
+
+    // In-place Connected -> Disconnected notifies once; removing Disconnected does not duplicate.
+    let mut office_disc = office.clone();
+    office_disc.state = ConnectionState::Disconnected;
+    let in_place = BTreeMap::from([(1, office_disc.clone())]);
+    assert_eq!(
+        session_notifications(&BTreeMap::from([(1, office.clone())]), &in_place, &profiles),
+        vec![(
+            1,
+            "Cat VPN Disconnected".to_owned(),
+            "Disconnected from Office".to_owned(),
+        )]
+    );
+    assert!(session_notifications(&in_place, &BTreeMap::new(), &profiles).is_empty());
+
+    // Error includes VPN name and later removal does not emit a spurious Disconnected notice.
+    let office_err = StatusSnapshot {
+        session_id: 1,
+        state: ConnectionState::Error,
+        profile_id: Some(office_profile.id.to_string()),
+        profile_name: Some("Office".into()),
+        error_message: Some("Auth failed".into()),
+        ..Default::default()
+    };
+    let err_map = BTreeMap::from([(1, office_err)]);
+    assert_eq!(
+        session_notifications(&BTreeMap::from([(1, office)]), &err_map, &profiles),
+        vec![(
+            1,
+            "Cat VPN Error".to_owned(),
+            "Office: Auth failed".to_owned(),
+        )]
+    );
+    assert!(session_notifications(&err_map, &BTreeMap::new(), &profiles).is_empty());
+}

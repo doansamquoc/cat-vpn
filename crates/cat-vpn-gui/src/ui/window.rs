@@ -517,13 +517,17 @@ impl MainController {
 
     fn handle_web_auth(self: &Rc<Self>, session_id: u64, url: String) {
         self.dismiss_active_auth_dialog();
-        let profile_id = self
-            .state
-            .borrow()
-            .sessions
-            .get(&session_id)
-            .and_then(|s| s.profile_id.as_deref())
-            .and_then(|s| Uuid::parse_str(s).ok());
+        let (profile_id, session_name) = {
+            let st = self.state.borrow();
+            let snap = st.sessions.get(&session_id);
+            let profile_id = snap
+                .and_then(|s| s.profile_id.as_deref())
+                .and_then(|s| Uuid::parse_str(s).ok());
+            let name = snap
+                .map(|s| resolve_session_name(s, &st.profiles))
+                .unwrap_or_else(|| "VPN".to_owned());
+            (profile_id, name)
+        };
         self.maybe_mark_profile_web_sso(profile_id);
         if !self.visible() {
             self.present();
@@ -551,8 +555,9 @@ impl MainController {
 
         if self.state.borrow().settings.notifications && !self.view().window.is_active() {
             self.send_notification(
+                session_id,
                 &tr("notification-sign-in"),
-                &tr("notification-sign-in-body"),
+                &trf!("notification-sign-in-body", name = session_name.as_str()),
             );
         }
     }
@@ -646,47 +651,12 @@ impl MainController {
         let status = focused_status(&new_map, expanded_id);
         let state_changed = status.state != old_state || profiles_changed;
 
-        let mut notifications = Vec::new();
-        if notify && notifications_enabled {
-            for (id, snap) in &new_map {
-                let prev = old_map.get(id).map(|s| s.state);
-                if prev == Some(snap.state) {
-                    continue;
-                }
-                match snap.state {
-                    ConnectionState::Connecting => {
-                        let name = snap.profile_name.as_deref().unwrap_or("VPN");
-                        let body = trf!("notification-connecting-body", name = name);
-                        notifications.push((tr("notification-connecting"), body));
-                    }
-                    ConnectionState::Connected => {
-                        let name = snap.profile_name.as_deref().unwrap_or("VPN");
-                        let body = match snap.vpn_ip.as_deref() {
-                            Some(ip) => {
-                                trf!("notification-connected-with-ip", name = name, ip = ip)
-                            }
-                            None => trf!("notification-connected-body", name = name),
-                        };
-                        notifications.push((tr("notification-connected"), body));
-                    }
-                    ConnectionState::Error => {
-                        let err = snap
-                            .error_message
-                            .clone()
-                            .unwrap_or_else(|| tr("connection-failed"));
-                        notifications.push((tr("notification-error"), err));
-                    }
-                    _ => {}
-                }
-            }
-            let any_active_new = new_map.values().any(|s| s.state.is_active());
-            let removed_active = old_map
-                .iter()
-                .any(|(id, s)| s.state.is_active() && !new_map.contains_key(id));
-            if removed_active && !any_active_new {
-                notifications.push(("Cat VPN".to_owned(), tr("notification-disconnected")));
-            }
-        }
+        let notifications = if notify && notifications_enabled {
+            let st = self.state.borrow();
+            session_notifications(&old_map, &new_map, &st.profiles)
+        } else {
+            Vec::new()
+        };
 
         {
             let mut st = self.state.borrow_mut();
@@ -715,8 +685,8 @@ impl MainController {
             self.sync_tray();
         }
 
-        for (title, body) in notifications {
-            self.send_notification(&title, &body);
+        for (session_id, title, body) in notifications {
+            self.send_notification(session_id, &title, &body);
         }
 
         // A sign-in can finish in the browser while the GUI is hidden.
@@ -919,10 +889,11 @@ impl MainController {
         self.app.quit();
     }
 
-    fn send_notification(&self, title: &str, body: &str) {
+    fn send_notification(&self, session_id: u64, title: &str, body: &str) {
         let notif = gio::Notification::new(title);
         notif.set_body(Some(body));
-        self.app.send_notification(Some("cat-vpn-status"), &notif);
+        let id = notification_id_for_session(session_id);
+        self.app.send_notification(Some(&id), &notif);
     }
 
     fn open_browser_url(&self, raw_url: &str) {
@@ -1548,6 +1519,85 @@ impl MainController {
     fn open_about(&self) {
         crate::ui::about_dialog::present(&self.view().window);
     }
+}
+
+fn notification_id_for_session(session_id: u64) -> String {
+    format!("cat-vpn-session-{session_id}")
+}
+
+fn resolve_session_name(snap: &StatusSnapshot, profiles: &[VpnProfile]) -> String {
+    if let Some(name) = snap.profile_name.as_deref().map(str::trim) {
+        if !name.is_empty() {
+            return name.to_owned();
+        }
+    }
+    if let Some(pid) = snap
+        .profile_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        if let Some(profile) = profiles.iter().find(|p| p.id == pid) {
+            return profile.name.clone();
+        }
+    }
+    "VPN".to_owned()
+}
+
+fn session_notifications(
+    old_map: &BTreeMap<u64, StatusSnapshot>,
+    new_map: &BTreeMap<u64, StatusSnapshot>,
+    profiles: &[VpnProfile],
+) -> Vec<(u64, String, String)> {
+    let mut notifications = Vec::new();
+    for (&id, snap) in new_map {
+        let prev = old_map.get(&id).map(|s| s.state);
+        if prev == Some(snap.state) {
+            continue;
+        }
+        let name = resolve_session_name(snap, profiles);
+        match snap.state {
+            ConnectionState::Connecting => {
+                let body = trf!("notification-connecting-body", name = name.as_str());
+                notifications.push((id, tr("notification-connecting"), body));
+            }
+            ConnectionState::Connected => {
+                let body = match snap.vpn_ip.as_deref() {
+                    Some(ip) => trf!(
+                        "notification-connected-with-ip",
+                        name = name.as_str(),
+                        ip = ip
+                    ),
+                    None => trf!("notification-connected-body", name = name.as_str()),
+                };
+                notifications.push((id, tr("notification-connected"), body));
+            }
+            ConnectionState::Error => {
+                let err = snap
+                    .error_message
+                    .clone()
+                    .unwrap_or_else(|| tr("connection-failed"));
+                let body = trf!(
+                    "notification-error-body",
+                    name = name.as_str(),
+                    error = err.as_str()
+                );
+                notifications.push((id, tr("notification-error"), body));
+            }
+            ConnectionState::Disconnected if prev.is_some_and(ConnectionState::is_active) => {
+                let body = trf!("notification-disconnected-body", name = name.as_str());
+                notifications.push((id, tr("notification-disconnected"), body));
+            }
+            _ => {}
+        }
+    }
+    for (&id, old) in old_map {
+        if old.state.is_active() && !new_map.contains_key(&id) {
+            let name = resolve_session_name(old, profiles);
+            let body = trf!("notification-disconnected-body", name = name.as_str());
+            notifications.push((id, tr("notification-disconnected"), body));
+        }
+    }
+    notifications
 }
 
 fn startup_auto_connect_ids(profiles: &[VpnProfile]) -> Vec<Uuid> {
