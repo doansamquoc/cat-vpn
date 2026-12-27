@@ -96,11 +96,6 @@ impl SettingsPage {
             .subtitle(tr("desktop-notifications-hint"))
             .active(initial.notifications)
             .build();
-        let autoconnect_row = adw::SwitchRow::builder()
-            .title(tr("auto-connect"))
-            .subtitle(tr("auto-connect-hint"))
-            .active(initial.auto_connect_on_startup)
-            .build();
         let default_autoreconnect_row = adw::SwitchRow::builder()
             .title(tr("default-auto-reconnect"))
             .subtitle(tr("default-auto-reconnect-hint"))
@@ -114,7 +109,6 @@ impl SettingsPage {
 
         behavior_group.add(&tray_row);
         behavior_group.add(&notif_row);
-        behavior_group.add(&autoconnect_row);
         behavior_group.add(&default_autoreconnect_row);
         behavior_group.add(&autostart_row);
         prefs_page.add(&behavior_group);
@@ -185,15 +179,6 @@ impl SettingsPage {
             notif_row.connect_active_notify(move |row| {
                 let mut s = st.borrow_mut();
                 s.notifications = row.is_active();
-                cb(s.clone());
-            });
-        }
-        {
-            let st = Rc::clone(&state);
-            let cb = Rc::clone(&on_change);
-            autoconnect_row.connect_active_notify(move |row| {
-                let mut s = st.borrow_mut();
-                s.auto_connect_on_startup = row.is_active();
                 cb(s.clone());
             });
         }

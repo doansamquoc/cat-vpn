@@ -34,6 +34,37 @@ pub fn menu_item_button(label: &str, destructive: bool) -> gtk4::Button {
     button
 }
 
+/// Creates a checkable menu item button styled with `.app-menu-item`.
+pub fn menu_toggle_item(label: &str, active: bool) -> gtk4::Button {
+    let row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(tokens::SPACE_8)
+        .build();
+    let lbl = gtk4::Label::builder()
+        .label(label)
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    let check = gtk4::Image::builder()
+        .icon_name("object-select-symbolic")
+        .pixel_size(tokens::NAV_ICON_SIZE)
+        .build();
+    check.set_opacity(if active { 1.0 } else { 0.0 });
+    row.append(&lbl);
+    row.append(&check);
+
+    let button = gtk4::Button::builder()
+        .child(&row)
+        .css_classes(["flat", "app-menu-item"])
+        .build();
+    button.update_state(&[gtk4::accessible::State::Checked(if active {
+        gtk4::AccessibleTristate::True
+    } else {
+        gtk4::AccessibleTristate::False
+    })]);
+    button
+}
+
 pub fn menu_button(icon_name: &str, tooltip: &str, popover: &gtk4::Popover) -> gtk4::MenuButton {
     gtk4::MenuButton::builder()
         .icon_name(icon_name)

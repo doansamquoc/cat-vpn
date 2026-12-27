@@ -8,8 +8,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
     ToggleWindow,
-    ConnectOrDisconnect,
-    SelectAndConnect(Uuid),
+    DisconnectAll,
+    ToggleProfile(Uuid),
     Quit,
 }
 
@@ -64,11 +64,6 @@ impl Tray for CatTray {
             "show-window"
         };
 
-        let connect_label = if self.state.is_active() {
-            "disconnect-all"
-        } else {
-            "connect"
-        };
         let profiles_label = if self.connected_count == 0 {
             tr("profiles")
         } else {
@@ -85,14 +80,14 @@ impl Tray for CatTray {
                     label: p.name.clone(),
                     checked: p.active,
                     activate: Box::new(move |tray: &mut Self| {
-                        let _ = tray.tx.try_send(TrayCommand::SelectAndConnect(id));
+                        let _ = tray.tx.try_send(TrayCommand::ToggleProfile(id));
                     }),
                     ..Default::default()
                 })
             })
             .collect();
 
-        vec![
+        let mut items = vec![
             MenuItem::Standard(StandardItem {
                 label: tr(toggle_label),
                 activate: Box::new(|tray: &mut Self| {
@@ -101,14 +96,26 @@ impl Tray for CatTray {
                 ..Default::default()
             }),
             MenuItem::Separator,
-            MenuItem::Standard(StandardItem {
-                label: tr(connect_label),
-                enabled: self.state.is_active() || has_profiles,
+        ];
+
+        if self.state.is_active() {
+            let disconnecting = self.state == ConnectionState::Disconnecting;
+            let disconnect_label = if disconnecting {
+                "disconnecting"
+            } else {
+                "disconnect-all"
+            };
+            items.push(MenuItem::Standard(StandardItem {
+                label: tr(disconnect_label),
+                enabled: !disconnecting,
                 activate: Box::new(|tray: &mut Self| {
-                    let _ = tray.tx.try_send(TrayCommand::ConnectOrDisconnect);
+                    let _ = tray.tx.try_send(TrayCommand::DisconnectAll);
                 }),
                 ..Default::default()
-            }),
+            }));
+        }
+
+        items.extend([
             MenuItem::SubMenu(SubMenu {
                 label: profiles_label,
                 enabled: has_profiles,
@@ -123,7 +130,9 @@ impl Tray for CatTray {
                 }),
                 ..Default::default()
             }),
-        ]
+        ]);
+
+        items
     }
 }
 
@@ -174,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_counts_connected_vpns_and_labels_the_global_disconnect() {
+    fn tray_counts_connected_vpns_and_shows_disconnect_all_only_when_active() {
         let (tx, _rx) = async_channel::unbounded();
         let mut tray = CatTray {
             state: ConnectionState::Disconnected,
@@ -184,14 +193,26 @@ mod tests {
             window_visible: false,
             tx,
         };
-        for (state, count, profiles_label, action_label) in [
-            (ConnectionState::Disconnected, 0, "Profiles", "Connect"),
-            (ConnectionState::Connecting, 0, "Profiles", "Disconnect All"),
+        for (state, count, profiles_label, expected_action) in [
+            (ConnectionState::Disconnected, 0, "Profiles", None),
+            (ConnectionState::Error, 0, "Profiles", None),
+            (
+                ConnectionState::Connecting,
+                0,
+                "Profiles",
+                Some(("Disconnect All", true)),
+            ),
             (
                 ConnectionState::Connected,
                 2,
                 "Profiles (2 connected)",
-                "Disconnect All",
+                Some(("Disconnect All", true)),
+            ),
+            (
+                ConnectionState::Disconnecting,
+                0,
+                "Profiles",
+                Some(("Disconnecting…", false)),
             ),
         ] {
             tray.state = state;
@@ -200,9 +221,29 @@ mod tests {
             assert!(menu.iter().any(
                 |item| matches!(item, MenuItem::SubMenu(item) if item.label == profiles_label)
             ));
-            assert!(menu.iter().any(
-                |item| matches!(item, MenuItem::Standard(item) if item.label == action_label)
-            ));
+            assert!(!menu
+                .iter()
+                .any(|item| matches!(item, MenuItem::Standard(item) if item.label == "Connect")));
+            match expected_action {
+                Some((label, enabled)) => {
+                    assert!(menu.iter().any(|item| {
+                        matches!(
+                            item,
+                            MenuItem::Standard(item)
+                                if item.label == label && item.enabled == enabled
+                        )
+                    }));
+                }
+                None => {
+                    assert!(!menu.iter().any(|item| {
+                        matches!(
+                            item,
+                            MenuItem::Standard(item)
+                                if item.label == "Disconnect All" || item.label == "Disconnecting…"
+                        )
+                    }));
+                }
+            }
         }
     }
 }

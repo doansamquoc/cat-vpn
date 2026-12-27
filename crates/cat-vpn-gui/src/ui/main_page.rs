@@ -24,6 +24,7 @@ pub struct MainPageCallbacks {
     pub on_connect_profile: Rc<dyn Fn(Uuid)>,
     pub on_disconnect_session: Rc<dyn Fn(u64)>,
     pub on_edit_profile: Rc<dyn Fn(Uuid)>,
+    pub on_toggle_auto_connect: Rc<dyn Fn(Uuid)>,
     pub on_duplicate_profile: Rc<dyn Fn(Uuid)>,
     pub on_delete_profile: Rc<dyn Fn(Uuid)>,
 }
@@ -337,7 +338,7 @@ impl MainPage {
             }
             actions.append(&action_btn);
 
-            let menu_btn = self.build_profile_row_menu(pid);
+            let menu_btn = self.build_profile_row_menu(pid, profile.policy.auto_connect_on_startup);
             menu_btn.remove_css_class("flat");
             actions.append(&menu_btn);
             if connected {
@@ -377,13 +378,24 @@ impl MainPage {
         self.details.replace(new_details);
     }
 
-    fn build_profile_row_menu(&self, pid: Uuid) -> gtk4::MenuButton {
+    fn build_profile_row_menu(&self, pid: Uuid, auto_connect: bool) -> gtk4::MenuButton {
         let (popover, vbox) = menu::menu_popover();
 
+        let auto_connect_btn = menu::menu_toggle_item(&tr("auto-connect"), auto_connect);
         let edit_btn = menu::menu_item_button(&tr("edit"), false);
         let dup_btn = menu::menu_item_button(&tr("duplicate"), false);
         let del_btn = menu::menu_item_button(&tr("delete"), true);
 
+        {
+            let pop = popover.downgrade();
+            let cb = Rc::clone(&self.callbacks.on_toggle_auto_connect);
+            auto_connect_btn.connect_clicked(move |_| {
+                if let Some(pop) = pop.upgrade() {
+                    pop.popdown();
+                }
+                cb(pid);
+            });
+        }
         {
             let pop = popover.downgrade();
             let cb = Rc::clone(&self.callbacks.on_edit_profile);
@@ -415,6 +427,7 @@ impl MainPage {
             });
         }
 
+        vbox.append(&auto_connect_btn);
         vbox.append(&edit_btn);
         vbox.append(&dup_btn);
         vbox.append(&del_btn);

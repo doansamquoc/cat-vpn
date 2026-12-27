@@ -280,7 +280,33 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
     let backup_id = backup.id;
     let profile = VpnProfile::new_manual("Office VPN".into(), Default::default());
     let profile_id = profile.id;
-    ctrl.state.borrow_mut().profiles.extend([backup, profile]);
+    {
+        let mut st = ctrl.state.borrow_mut();
+        st.store.save_profile(&backup).unwrap();
+        st.store.save_profile(&profile).unwrap();
+        st.profiles.extend([backup, profile]);
+    }
+    ctrl.toggle_auto_connect(profile_id);
+    assert!(
+        ctrl.state
+            .borrow()
+            .store
+            .get_profile(profile_id)
+            .unwrap()
+            .policy
+            .auto_connect_on_startup
+    );
+    ctrl.toggle_auto_connect(profile_id);
+    assert!(
+        !ctrl
+            .state
+            .borrow()
+            .store
+            .get_profile(profile_id)
+            .unwrap()
+            .policy
+            .auto_connect_on_startup
+    );
     let connected = StatusSnapshot {
         session_id: 1,
         state: ConnectionState::Connected,
@@ -393,4 +419,42 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
     assert!(matches!(commands.try_recv(), Ok(HelperCommand::Disconnect)));
     ctrl.view().window.destroy();
     std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn startup_auto_connect_ids_selects_only_enabled_profiles() {
+    let mut office = VpnProfile::new_manual("Office".into(), Default::default());
+    office.policy.auto_connect_on_startup = true;
+    let home = VpnProfile::new_manual("Home".into(), Default::default());
+    let mut lab = VpnProfile::new_manual("Lab".into(), Default::default());
+    lab.policy.auto_connect_on_startup = true;
+
+    let ids = startup_auto_connect_ids(&[office.clone(), home, lab.clone()]);
+    assert_eq!(ids, vec![office.id, lab.id]);
+}
+
+#[test]
+fn focused_status_tracks_expanded_profile_or_latest_active_session() {
+    let office_id = Uuid::new_v4();
+    let lab_id = Uuid::new_v4();
+    let office = StatusSnapshot {
+        session_id: 1,
+        state: ConnectionState::Connected,
+        profile_id: Some(office_id.to_string()),
+        ..Default::default()
+    };
+    let lab = StatusSnapshot {
+        session_id: 2,
+        state: ConnectionState::Connected,
+        profile_id: Some(lab_id.to_string()),
+        ..Default::default()
+    };
+    let sessions = BTreeMap::from([(1, office.clone()), (2, lab.clone())]);
+
+    assert_eq!(focused_status(&sessions, Some(office_id)), office);
+    assert_eq!(focused_status(&sessions, None), lab);
+    assert_eq!(
+        focused_status(&BTreeMap::new(), None),
+        StatusSnapshot::default()
+    );
 }

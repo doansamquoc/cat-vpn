@@ -86,6 +86,11 @@ pub fn build_profile_form_page(
         .title(tr("reliability"))
         .description(tr("reliability-hint"))
         .build();
+    let auto_connect_row = adw::SwitchRow::builder()
+        .title(tr("auto-connect"))
+        .subtitle(tr("auto-connect-hint"))
+        .active(base_profile.policy.auto_connect_on_startup)
+        .build();
     let auto_reconnect_row = adw::SwitchRow::builder()
         .title(tr("reconnect-on-drop"))
         .subtitle(tr("reconnect-on-drop-hint"))
@@ -96,6 +101,7 @@ pub fn build_profile_form_page(
         .subtitle(tr("reconnect-after-sleep-hint"))
         .active(base_profile.policy.reconnect_on_resume)
         .build();
+    policy_group.add(&auto_connect_row);
     policy_group.add(&auto_reconnect_row);
     policy_group.add(&resume_reconnect_row);
     prefs_page.add(&policy_group);
@@ -150,6 +156,7 @@ pub fn build_profile_form_page(
             updated.name = name_row.text().trim().to_string();
             updated.protocol = config.protocol();
             updated.config = config;
+            updated.policy.auto_connect_on_startup = auto_connect_row.is_active();
             updated.policy.auto_reconnect = auto_reconnect_row.is_active();
             updated.policy.reconnect_on_resume = resume_reconnect_row.is_active();
             updated.updated_at = now_epoch_secs();

@@ -168,6 +168,7 @@ impl ProfileStore {
         let now = now_epoch_secs();
         copy.id = Uuid::new_v4();
         copy.name = format!("{} (Copy)", copy.name);
+        copy.policy.auto_connect_on_startup = false;
         copy.created_at = now;
         copy.updated_at = now;
         self.save_profile(&copy)?;
@@ -241,7 +242,7 @@ mod tests {
     #[test]
     fn crud_duplicate_and_settings_round_trip() {
         let (store, root) = temp_store();
-        let profile = VpnProfile::new_manual(
+        let mut profile = VpnProfile::new_manual(
             "Work VPN".into(),
             OpenVpnConfig {
                 remote_host: "vpn.work.local".into(),
@@ -249,11 +250,13 @@ mod tests {
                 ..Default::default()
             },
         );
+        profile.policy.auto_connect_on_startup = true;
         store.save_profile(&profile).unwrap();
 
         let list = store.list_profiles().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, profile.id);
+        assert!(list[0].policy.auto_connect_on_startup);
 
         #[cfg(unix)]
         {
@@ -268,6 +271,7 @@ mod tests {
 
         let dup = store.duplicate_profile(profile.id).unwrap();
         assert_ne!(dup.id, profile.id);
+        assert!(!dup.policy.auto_connect_on_startup);
         assert_eq!(store.list_profiles().unwrap().len(), 2);
 
         store.delete_profile(dup.id).unwrap();
@@ -275,7 +279,6 @@ mod tests {
 
         let settings = AppSettings {
             minimize_to_tray: false,
-            last_profile_id: Some(profile.id),
             ..Default::default()
         };
         store.save_settings(&settings).unwrap();
@@ -284,6 +287,8 @@ mod tests {
 
         let mut legacy = serde_json::to_value(&settings).unwrap();
         legacy["tray_icon"] = serde_json::json!("white");
+        legacy["auto_connect_on_startup"] = serde_json::json!(true);
+        legacy["last_profile_id"] = serde_json::json!(profile.id);
         legacy
             .as_object_mut()
             .unwrap()

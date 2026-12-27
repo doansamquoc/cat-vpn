@@ -1112,6 +1112,7 @@ mod tests {
                 auto_reconnect,
                 reconnect_on_resume: true,
                 max_reconnect_attempts: 3,
+                ..ConnectionPolicy::default()
             },
         }
     }

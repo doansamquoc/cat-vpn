@@ -25,7 +25,7 @@ const ID_FILE_ADD_MANUAL: i32 = 102;
 const ID_FILE_SEP: i32 = 103;
 const ID_FILE_QUIT: i32 = 104;
 
-const ID_CONN_TOGGLE: i32 = 201;
+const ID_CONN_DISCONNECT_ALL: i32 = 201;
 const ID_CONN_PROFILES: i32 = 202;
 const ID_CONN_SEP: i32 = 203;
 const ID_CONN_LOGS: i32 = 204;
@@ -42,8 +42,8 @@ pub type MenuItemWire = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 pub enum GlobalMenuCommand {
     ImportProfile,
     AddManual,
-    ConnectOrDisconnect,
-    SelectAndConnect(Uuid),
+    DisconnectAll,
+    ToggleProfile(Uuid),
     OpenLogs,
     ExportLogs,
     OpenSettings,
@@ -330,7 +330,7 @@ impl GlobalMenuServer {
             ID_FILE_IMPORT => Some(GlobalMenuCommand::ImportProfile),
             ID_FILE_ADD_MANUAL => Some(GlobalMenuCommand::AddManual),
             ID_FILE_QUIT => Some(GlobalMenuCommand::Quit),
-            ID_CONN_TOGGLE => Some(GlobalMenuCommand::ConnectOrDisconnect),
+            ID_CONN_DISCONNECT_ALL => Some(GlobalMenuCommand::DisconnectAll),
             ID_CONN_LOGS => Some(GlobalMenuCommand::OpenLogs),
             ID_CONN_EXPORT_LOGS => Some(GlobalMenuCommand::ExportLogs),
             ID_VIEW_SETTINGS => Some(GlobalMenuCommand::OpenSettings),
@@ -340,7 +340,7 @@ impl GlobalMenuServer {
                 let st = self.snapshot.lock().await;
                 st.profiles
                     .get(idx)
-                    .map(|p| GlobalMenuCommand::SelectAndConnect(p.id))
+                    .map(|p| GlobalMenuCommand::ToggleProfile(p.id))
             }
             _ => None,
         };
@@ -351,15 +351,13 @@ impl GlobalMenuServer {
 }
 
 fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> MenuNode {
-    let connect_label = match state {
-        ConnectionState::Connected => "disconnect",
-        ConnectionState::Disconnecting => "disconnecting",
-        ConnectionState::Connecting
-        | ConnectionState::WaitingForBrowserAuth
-        | ConnectionState::Reconnecting => "cancel-connection",
-        ConnectionState::Disconnected | ConnectionState::Error => "connect",
+    let disconnecting = state == ConnectionState::Disconnecting;
+    let disconnect_label = if disconnecting {
+        "disconnecting"
+    } else {
+        "disconnect-all"
     };
-    let can_toggle = state.is_active() || !profiles.is_empty();
+    let can_disconnect = state.is_active() && !disconnecting;
 
     let profile_nodes: Vec<MenuNode> = profiles
         .iter()
@@ -435,8 +433,8 @@ fn build_menu_tree(state: ConnectionState, profiles: &[TrayProfileItem]) -> Menu
                 props: submenu_props(&tr("menu-connection")),
                 children: vec![
                     MenuNode {
-                        id: ID_CONN_TOGGLE,
-                        props: base_item_props(&tr(connect_label), can_toggle),
+                        id: ID_CONN_DISCONNECT_ALL,
+                        props: base_item_props(&tr(disconnect_label), can_disconnect),
                         children: Vec::new(),
                     },
                     MenuNode {
@@ -644,10 +642,25 @@ mod tests {
         assert_eq!(tree.children[2].id, ID_VIEW);
         assert_eq!(tree.children[3].id, ID_HELP);
 
-        let conn_toggle = find_node(&tree, ID_CONN_TOGGLE).unwrap();
+        let conn_disconnect = find_node(&tree, ID_CONN_DISCONNECT_ALL).unwrap();
         assert_eq!(
-            conn_toggle.props.get("label").unwrap(),
-            &owned_str("Disconnect")
+            conn_disconnect.props.get("label").unwrap(),
+            &owned_str("Disconnect All")
+        );
+        assert_eq!(
+            conn_disconnect.props.get("enabled").unwrap(),
+            &owned_bool(true)
+        );
+
+        let idle_tree = build_menu_tree(ConnectionState::Disconnected, &profiles);
+        let idle_disconnect = find_node(&idle_tree, ID_CONN_DISCONNECT_ALL).unwrap();
+        assert_eq!(
+            idle_disconnect.props.get("label").unwrap(),
+            &owned_str("Disconnect All")
+        );
+        assert_eq!(
+            idle_disconnect.props.get("enabled").unwrap(),
+            &owned_bool(false)
         );
 
         let prof_sub = find_node(&tree, ID_CONN_PROFILES).unwrap();

@@ -16,6 +16,8 @@ pub enum ProfileSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionPolicy {
+    #[serde(default)]
+    pub auto_connect_on_startup: bool,
     #[serde(default = "default_true")]
     pub auto_reconnect: bool,
     #[serde(default = "default_true")]
@@ -31,6 +33,7 @@ fn default_max_reconnect_attempts() -> u32 {
 impl Default for ConnectionPolicy {
     fn default() -> Self {
         Self {
+            auto_connect_on_startup: false,
             auto_reconnect: true,
             reconnect_on_resume: true,
             max_reconnect_attempts: default_max_reconnect_attempts(),
@@ -286,14 +289,10 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
     pub notifications: bool,
-    #[serde(default)]
-    pub auto_connect_on_startup: bool,
     #[serde(default = "default_true")]
     pub default_auto_reconnect: bool,
     #[serde(default)]
     pub autostart_on_login: bool,
-    #[serde(default)]
-    pub last_profile_id: Option<Uuid>,
 }
 
 fn default_true() -> bool {
@@ -307,10 +306,8 @@ impl Default for AppSettings {
             language: None,
             minimize_to_tray: true,
             notifications: true,
-            auto_connect_on_startup: false,
             default_auto_reconnect: true,
             autostart_on_login: false,
-            last_profile_id: None,
         }
     }
 }

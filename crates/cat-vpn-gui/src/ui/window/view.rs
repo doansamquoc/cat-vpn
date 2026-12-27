@@ -60,6 +60,7 @@ impl WindowUi {
         let weak_connect = weak.clone();
         let weak_disconnect = weak.clone();
         let weak_edit = weak.clone();
+        let weak_auto_connect = weak.clone();
         let weak_dup = weak.clone();
         let weak_del = weak.clone();
         let sv_toggle = split_view.downgrade();
@@ -118,6 +119,11 @@ impl WindowUi {
                 on_edit_profile: Rc::new(move |id| {
                     if let Some(c) = weak_edit.upgrade() {
                         c.edit_profile(id);
+                    }
+                }),
+                on_toggle_auto_connect: Rc::new(move |id| {
+                    if let Some(c) = weak_auto_connect.upgrade() {
+                        c.toggle_auto_connect(id);
                     }
                 }),
                 on_duplicate_profile: Rc::new(move |id| {

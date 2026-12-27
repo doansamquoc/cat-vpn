@@ -41,7 +41,6 @@ const MAX_LOG_LINES: usize = 2000;
 struct ControllerState {
     store: ProfileStore,
     profiles: Vec<VpnProfile>,
-    selected_profile_id: Option<Uuid>,
     expanded_profile_id: Option<Uuid>,
     settings: AppSettings,
     desktop_theme: DesktopTheme,
@@ -99,15 +98,9 @@ impl MainController {
         let initial_desktop_theme = detect_initial_theme_fast();
         apply_theme(settings.theme, Some(&initial_desktop_theme));
 
-        let selected_profile_id = settings
-            .last_profile_id
-            .filter(|id| profiles.iter().any(|p| p.id == *id))
-            .or_else(|| profiles.first().map(|p| p.id));
-
         let state = RefCell::new(ControllerState {
             store,
             profiles,
-            selected_profile_id,
             expanded_profile_id: None,
             settings,
             desktop_theme: initial_desktop_theme,
@@ -178,13 +171,9 @@ impl MainController {
             });
         }
 
-        // Auto-connect on startup if enabled
-        let startup_profile = {
-            let st = ctrl.state.borrow();
-            st.selected_profile_id
-                .filter(|_| st.settings.auto_connect_on_startup)
-        };
-        if let Some(pid) = startup_profile {
+        // Auto-connect profiles marked for startup
+        let startup_profiles = startup_auto_connect_ids(&ctrl.state.borrow().profiles);
+        for pid in startup_profiles {
             ctrl.connect_profile(pid);
         }
 
@@ -453,12 +442,16 @@ impl MainController {
                 .and_then(|s| s.profile_id.as_deref())
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .or_else(|| {
-                    st.sessions
-                        .values()
-                        .filter_map(|s| s.profile_id.as_deref())
-                        .find_map(|s| Uuid::parse_str(s).ok())
+                    (session_id == 0 && st.sessions.len() == 1)
+                        .then(|| {
+                            st.sessions
+                                .values()
+                                .next()
+                                .and_then(|s| s.profile_id.as_deref())
+                                .and_then(|s| Uuid::parse_str(s).ok())
+                        })
+                        .flatten()
                 })
-                .or(st.selected_profile_id)
         };
         let tx = self.helper_tx.clone();
         let tx_cancel = self.helper_tx.clone();
@@ -490,7 +483,7 @@ impl MainController {
     fn maybe_mark_profile_web_sso(&self, target_id: Option<Uuid>) {
         let updated = {
             let mut st = self.state.borrow_mut();
-            let Some(pid) = target_id.or(st.selected_profile_id) else {
+            let Some(pid) = target_id else {
                 return;
             };
             let Some(idx) = st.profiles.iter().position(|p| p.id == pid) else {
@@ -567,11 +560,10 @@ impl MainController {
             .collect();
         let had_prompt = self.active_auth_dialog.borrow().is_some()
             || self.active_web_auth_dialog.borrow().is_some();
-        let (old_map, selected_id, old_state, notifications_enabled) = {
+        let (old_map, old_state, notifications_enabled) = {
             let st = self.state.borrow();
             (
                 st.sessions.clone(),
-                st.selected_profile_id,
                 st.status.state,
                 st.settings.notifications,
             )
@@ -647,7 +639,7 @@ impl MainController {
                 .find(|id| st.profiles.iter().any(|profile| profile.id == *id))
                 .or(keep_expanded)
         };
-        let status = selected_status(&new_map, expanded_id.or(selected_id));
+        let status = focused_status(&new_map, expanded_id);
         let state_changed = status.state != old_state || profiles_changed;
 
         let mut notifications = Vec::new();
@@ -867,8 +859,8 @@ impl MainController {
                     self.present();
                 }
             }
-            TrayCommand::ConnectOrDisconnect => self.toggle_connection(),
-            TrayCommand::SelectAndConnect(id) => self.toggle_profile(id),
+            TrayCommand::DisconnectAll => self.disconnect_all(),
+            TrayCommand::ToggleProfile(id) => self.toggle_profile(id),
             TrayCommand::Quit => self.quit_app(),
         }
     }
@@ -883,8 +875,8 @@ impl MainController {
                 self.present();
                 self.open_profile_form(None);
             }
-            GlobalMenuCommand::ConnectOrDisconnect => self.toggle_connection(),
-            GlobalMenuCommand::SelectAndConnect(id) => self.toggle_profile(id),
+            GlobalMenuCommand::DisconnectAll => self.disconnect_all(),
+            GlobalMenuCommand::ToggleProfile(id) => self.toggle_profile(id),
             GlobalMenuCommand::OpenLogs => {
                 self.present();
                 self.open_logs();
@@ -965,18 +957,15 @@ impl MainController {
             .map(|s| s.session_id)
     }
 
-    fn toggle_connection(&self) {
-        let (any_active, selected_id) = {
-            let st = self.state.borrow();
-            (
-                st.sessions.values().any(|s| s.state.is_active()),
-                st.selected_profile_id,
-            )
-        };
-        if any_active {
+    fn disconnect_all(&self) {
+        if self
+            .state
+            .borrow()
+            .sessions
+            .values()
+            .any(|s| s.state.is_active())
+        {
             let _ = self.helper_tx.try_send(HelperCommand::Disconnect);
-        } else if let Some(id) = selected_id {
-            self.connect_profile(id);
         }
     }
 
@@ -995,14 +984,8 @@ impl MainController {
                     return;
                 }
                 st.expanded_profile_id = Some(id);
-                st.selected_profile_id = Some(id);
-                st.settings.last_profile_id = Some(id);
-                let _ = st.store.save_settings(&st.settings);
             }
-            st.status = selected_status(
-                &st.sessions,
-                st.expanded_profile_id.or(st.selected_profile_id),
-            );
+            st.status = focused_status(&st.sessions, st.expanded_profile_id);
             st.status.clone()
         };
         self.history
@@ -1025,19 +1008,13 @@ impl MainController {
 
     fn connect_profile(&self, id: Uuid) {
         let mut req = {
-            let mut st = self.state.borrow_mut();
-            st.selected_profile_id = Some(id);
-            st.settings.last_profile_id = Some(id);
-            let _ = st.store.save_settings(&st.settings);
-
+            let st = self.state.borrow();
             let Some(p) = st.profiles.iter().find(|p| p.id == id) else {
                 self.show_toast(&tr("profile-not-found"));
                 return;
             };
             ConnectRequest::from_profile(p)
         };
-        self.refresh_ui();
-        self.sync_tray();
 
         let helper_tx = self.helper_tx.clone();
         self.rt_handle.spawn(async move {
@@ -1088,9 +1065,6 @@ impl MainController {
                             return;
                         }
                         st.profiles = st.store.list_profiles().unwrap_or_default();
-                        st.selected_profile_id = Some(pid);
-                        st.settings.last_profile_id = Some(pid);
-                        let _ = st.store.save_settings(&st.settings);
                     }
                     if !imported.secrets.is_empty() {
                         let secret_opts: std::collections::HashMap<String, Option<String>> =
@@ -1160,9 +1134,6 @@ impl MainController {
                 return;
             }
             st.profiles = st.store.list_profiles().unwrap_or_default();
-            st.selected_profile_id = Some(pid);
-            st.settings.last_profile_id = Some(pid);
-            let _ = st.store.save_settings(&st.settings);
         }
 
         let pname_for_keyring = pname.clone();
@@ -1174,6 +1145,29 @@ impl MainController {
         self.refresh_ui();
         self.sync_tray();
         self.show_toast(&trf!("saved-profile", name = pname.as_str()));
+    }
+
+    fn toggle_auto_connect(&self, id: Uuid) {
+        let updated = {
+            let mut st = self.state.borrow_mut();
+            let Some(mut profile) = st.profiles.iter().find(|p| p.id == id).cloned() else {
+                return;
+            };
+            profile.policy.auto_connect_on_startup = !profile.policy.auto_connect_on_startup;
+            profile.updated_at = now_epoch_secs();
+            if let Err(e) = st.store.save_profile(&profile) {
+                drop(st);
+                self.show_toast(&trf!("save-profile-failed", error = e.to_string()));
+                return;
+            }
+            if let Some(slot) = st.profiles.iter_mut().find(|p| p.id == id) {
+                *slot = profile;
+            }
+            true
+        };
+        if updated {
+            self.refresh_ui();
+        }
     }
 
     fn edit_profile(self: &Rc<Self>, id: Uuid) {
@@ -1192,9 +1186,8 @@ impl MainController {
     fn duplicate_profile(&self, id: Uuid) {
         let mut st = self.state.borrow_mut();
         match st.store.duplicate_profile(id) {
-            Ok(copy) => {
+            Ok(_copy) => {
                 st.profiles = st.store.list_profiles().unwrap_or_default();
-                st.selected_profile_id = Some(copy.id);
                 drop(st);
                 self.refresh_ui();
                 self.sync_tray();
@@ -1240,11 +1233,6 @@ impl MainController {
                 return;
             }
             st.profiles = st.store.list_profiles().unwrap_or_default();
-            if st.selected_profile_id == Some(id) {
-                st.selected_profile_id = st.profiles.first().map(|p| p.id);
-                st.settings.last_profile_id = st.selected_profile_id;
-                let _ = st.store.save_settings(&st.settings);
-            }
             if st.expanded_profile_id == Some(id) {
                 st.expanded_profile_id = None;
             }
@@ -1484,11 +1472,19 @@ impl MainController {
     }
 }
 
-fn selected_status(
+fn startup_auto_connect_ids(profiles: &[VpnProfile]) -> Vec<Uuid> {
+    profiles
+        .iter()
+        .filter(|profile| profile.policy.auto_connect_on_startup)
+        .map(|profile| profile.id)
+        .collect()
+}
+
+fn focused_status(
     sessions: &BTreeMap<u64, StatusSnapshot>,
-    selected: Option<Uuid>,
+    expanded: Option<Uuid>,
 ) -> StatusSnapshot {
-    if let Some(pid) = selected {
+    if let Some(pid) = expanded {
         let pid_str = pid.to_string();
         if let Some(snapshot) = sessions
             .values()
