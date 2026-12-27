@@ -1,4 +1,5 @@
 use crate::desktop_theme::DesktopTheme;
+use crate::i18n::{tr, trf, LANGUAGES};
 use crate::ui::tokens;
 use cat_vpn_core::{
     AppSettings, EngineInstallState, EngineProgressEvent, EngineStatusInfo, ThemePreference,
@@ -54,42 +55,60 @@ impl SettingsPage {
         let prefs_page = adw::PreferencesPage::new();
 
         // Appearance
-        let appearance_group = adw::PreferencesGroup::builder().title("Appearance").build();
-        let theme_model = gtk4::StringList::new(&["Follow System", "Light", "Dark"]);
+        let appearance_group = adw::PreferencesGroup::builder()
+            .title(tr("appearance"))
+            .build();
+        let theme_model = gtk4::StringList::new(&[&tr("follow-system"), &tr("light"), &tr("dark")]);
         let theme_row = adw::ComboRow::builder()
-            .title("Color Scheme")
+            .title(tr("color-scheme"))
             .model(&theme_model)
             .selected(initial.theme.to_index())
             .build();
         appearance_group.add(&theme_row);
+        let language_names: Vec<_> = LANGUAGES.iter().map(|language| language.name).collect();
+        let language_model = gtk4::StringList::new(&language_names);
+        let language_row = adw::ComboRow::builder()
+            .title(tr("language"))
+            .subtitle(tr("language-restart"))
+            .model(&language_model)
+            .selected(
+                LANGUAGES
+                    .iter()
+                    .position(|language| initial.language.as_deref() == Some(language.code))
+                    .unwrap_or_default() as u32,
+            )
+            .build();
+        appearance_group.add(&language_row);
         prefs_page.add(&appearance_group);
 
         // Behavior
-        let behavior_group = adw::PreferencesGroup::builder().title("Behavior").build();
+        let behavior_group = adw::PreferencesGroup::builder()
+            .title(tr("behavior"))
+            .build();
 
         let tray_row = adw::SwitchRow::builder()
-            .title("Minimize to System Tray")
-            .subtitle("Keep VPN connected when closing the window")
+            .title(tr("minimize-to-tray"))
+            .subtitle(tr("minimize-to-tray-hint"))
             .active(initial.minimize_to_tray)
             .build();
         let notif_row = adw::SwitchRow::builder()
-            .title("Desktop Notifications")
-            .subtitle("Show connection progress and browser sign-in alerts")
+            .title(tr("desktop-notifications"))
+            .subtitle(tr("desktop-notifications-hint"))
             .active(initial.notifications)
             .build();
         let autoconnect_row = adw::SwitchRow::builder()
-            .title("Auto-connect on Startup")
-            .subtitle("Reconnect to last active profile when app starts")
+            .title(tr("auto-connect"))
+            .subtitle(tr("auto-connect-hint"))
             .active(initial.auto_connect_on_startup)
             .build();
         let default_autoreconnect_row = adw::SwitchRow::builder()
-            .title("Auto-reconnect by Default")
-            .subtitle("Default recovery behavior for newly created profiles")
+            .title(tr("default-auto-reconnect"))
+            .subtitle(tr("default-auto-reconnect-hint"))
             .active(initial.default_auto_reconnect)
             .build();
         let autostart_row = adw::SwitchRow::builder()
-            .title("Start on Login")
-            .subtitle("Launch Cat VPN automatically in your desktop session")
+            .title(tr("start-on-login"))
+            .subtitle(tr("start-on-login-hint"))
             .active(initial.autostart_on_login)
             .build();
 
@@ -103,7 +122,7 @@ impl SettingsPage {
         // VPN Engines
         let refresh_btn = gtk4::Button::builder()
             .icon_name("view-refresh-symbolic")
-            .tooltip_text("Refresh VPN Engines")
+            .tooltip_text(tr("refresh-engines"))
             .css_classes(["flat"])
             .build();
         {
@@ -111,13 +130,13 @@ impl SettingsPage {
             refresh_btn.connect_clicked(move |_| cb());
         }
         let engines_group = adw::PreferencesGroup::builder()
-            .title("VPN Engines")
-            .description("Manage system VPN packages used by Cat VPN.")
+            .title(tr("vpn-engines"))
+            .description(tr("vpn-engines-hint"))
             .header_suffix(&refresh_btn)
             .build();
 
         let loading_row = adw::ActionRow::builder()
-            .title("Checking installed engines…")
+            .title(tr("checking-engines"))
             .build();
         engines_group.add(&loading_row);
         prefs_page.add(&engines_group);
@@ -130,6 +149,17 @@ impl SettingsPage {
 
         toolbar_view.set_content(Some(&scrolled));
 
+        {
+            let st = Rc::clone(&state);
+            let cb = Rc::clone(&on_change);
+            language_row.connect_selected_notify(move |row| {
+                if let Some(language) = LANGUAGES.get(row.selected() as usize) {
+                    let mut s = st.borrow_mut();
+                    s.language = Some(language.code.to_owned());
+                    cb(s.clone());
+                }
+            });
+        }
         {
             let st = Rc::clone(&state);
             let cb = Rc::clone(&on_change);
@@ -189,7 +219,7 @@ impl SettingsPage {
         }
 
         let page = adw::NavigationPage::builder()
-            .title("Settings")
+            .title(tr("settings"))
             .tag("settings")
             .child(&toolbar_view)
             .build();
@@ -218,22 +248,28 @@ impl SettingsPage {
             let display = if eng.manifest.implemented {
                 eng.manifest.display_name.clone()
             } else {
-                format!("{} (Preview)", eng.manifest.display_name)
+                trf!("engine-preview", name = eng.manifest.display_name.as_str())
             };
 
             let subtitle = match &eng.state {
                 EngineInstallState::Installed { version, .. } => {
-                    format!("Installed • {version}")
+                    trf!("engine-installed", version = version.as_str())
                 }
                 EngineInstallState::NotInstalled => {
-                    format!("Not installed • {}", eng.manifest.description)
+                    let description = match eid.as_str() {
+                        "openvpn" => tr("engine-openvpn-description"),
+                        "wireguard" => tr("engine-wireguard-description"),
+                        _ => eng.manifest.description.clone(),
+                    };
+                    trf!("engine-not-installed", description = description)
                 }
                 EngineInstallState::Broken { reason } => {
-                    format!("Needs repair • {reason}")
+                    trf!("engine-needs-repair", reason = reason.as_str())
                 }
             };
 
             let row = adw::ActionRow::builder()
+                .use_markup(false)
                 .title(&display)
                 .subtitle(&subtitle)
                 .subtitle_lines(2)
@@ -249,7 +285,7 @@ impl SettingsPage {
                 EngineInstallState::Installed { .. } => {
                     let repair_btn = gtk4::Button::builder()
                         .icon_name("emblem-synchronizing-symbolic")
-                        .tooltip_text("Repair / Reinstall Package")
+                        .tooltip_text(tr("engine-repair-tooltip"))
                         .css_classes(["flat"])
                         .build();
                     {
@@ -260,14 +296,17 @@ impl SettingsPage {
                             let Some(page_c) = page.upgrade() else {
                                 return;
                             };
-                            page_c.open_progress_dialog(&format!("Repairing {name_c}…"));
+                            page_c.open_progress_dialog(&trf!(
+                                "engine-repairing",
+                                name = name_c.as_str()
+                            ));
                             (page_c.engine_cbs.on_repair)(id_c.clone());
                         });
                     }
 
                     let uninstall_btn = gtk4::Button::builder()
                         .icon_name("user-trash-symbolic")
-                        .tooltip_text("Uninstall Package & Clean References")
+                        .tooltip_text(tr("engine-uninstall-tooltip"))
                         .css_classes(["flat", "error"])
                         .build();
                     {
@@ -287,11 +326,11 @@ impl SettingsPage {
                 }
                 EngineInstallState::NotInstalled | EngineInstallState::Broken { .. } => {
                     let label = match &eng.state {
-                        EngineInstallState::Broken { .. } => "Repair",
-                        _ => "Install",
+                        EngineInstallState::Broken { .. } => "repair",
+                        _ => "install",
                     };
                     let install_btn = gtk4::Button::builder()
-                        .label(label)
+                        .label(tr(label))
                         .css_classes(["suggested-action"])
                         .build();
                     {
@@ -304,10 +343,16 @@ impl SettingsPage {
                                 return;
                             };
                             if is_broken {
-                                page_c.open_progress_dialog(&format!("Repairing {name_c}…"));
+                                page_c.open_progress_dialog(&trf!(
+                                    "engine-repairing",
+                                    name = name_c.as_str()
+                                ));
                                 (page_c.engine_cbs.on_repair)(id_c.clone());
                             } else {
-                                page_c.open_progress_dialog(&format!("Installing {name_c}…"));
+                                page_c.open_progress_dialog(&trf!(
+                                    "engine-installing",
+                                    name = name_c.as_str()
+                                ));
                                 (page_c.engine_cbs.on_install)(id_c.clone());
                             }
                         });
@@ -324,10 +369,10 @@ impl SettingsPage {
 
     fn confirm_uninstall(self: &Rc<Self>, engine_id: &str, display_name: &str) {
         let dialog = adw::AlertDialog::builder()
-            .heading(format!("Uninstall {display_name}?"))
-            .body("This will purge the package, remove configuration files, and clean runtime references.")
+            .heading(trf!("engine-uninstall-title", name = display_name))
+            .body(tr("engine-uninstall-body"))
             .build();
-        dialog.add_responses(&[("cancel", "Cancel"), ("uninstall", "Uninstall")]);
+        dialog.add_responses(&[("cancel", &tr("cancel")), ("uninstall", &tr("uninstall"))]);
         dialog.set_response_appearance("uninstall", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -340,7 +385,7 @@ impl SettingsPage {
                 let Some(page_c) = page.upgrade() else {
                     return;
                 };
-                page_c.open_progress_dialog(&format!("Uninstalling {dname}…"));
+                page_c.open_progress_dialog(&trf!("engine-uninstalling", name = dname.as_str()));
                 (page_c.engine_cbs.on_uninstall)(eid.clone());
             }
         });
@@ -396,7 +441,7 @@ impl SettingsPage {
         vbox.append(&scrolled);
 
         let close_btn = gtk4::Button::builder()
-            .label("Close")
+            .label(tr("close"))
             .sensitive(false)
             .halign(gtk4::Align::End)
             .build();
@@ -453,11 +498,11 @@ impl SettingsPage {
         if ev.done {
             w.spinner.set_spinning(false);
             w.spinner.set_visible(false);
-            w.title_label.set_text(if ev.ok {
-                "Operation Completed"
+            w.title_label.set_text(&tr(if ev.ok {
+                "operation-completed"
             } else {
-                "Operation Failed"
-            });
+                "operation-failed"
+            }));
             w.close_btn.set_sensitive(true);
             w.dialog.set_can_close(true);
             (self.engine_cbs.on_refresh)();

@@ -27,6 +27,7 @@ libadwaita.workspace = true
 ksni.workspace = true
 oo7.workspace = true
 x11rb.workspace = true
+fluent-bundle.workspace = true
 
 [target.'cfg(target_env = "gnu")'.dependencies]
 libc.workspace = true

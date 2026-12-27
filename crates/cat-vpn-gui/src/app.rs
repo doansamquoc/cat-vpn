@@ -1,6 +1,7 @@
 use crate::dbus_client::{run_dbus_bridge, HelperCommand, HelperEvent};
 use crate::desktop_theme::{detect_desktop_env, start_theme_watcher, DesktopTheme};
 use crate::global_menu::{start_global_menu, GlobalMenuCommand};
+use crate::i18n::{self, tr};
 use crate::tray::{spawn_tray, TrayCommand};
 use crate::ui::tokens;
 use crate::ui::window::MainController;
@@ -17,6 +18,21 @@ pub(crate) const APP_ID: &str = "io.github.catvpn";
 const STYLE_CSS: &str = include_str!("style.css");
 
 pub fn run() -> gtk4::glib::ExitCode {
+    let store = match ProfileStore::new_default() {
+        Ok(store) => store,
+        Err(e) => {
+            error!("Failed to initialize profile store: {e}");
+            return gtk4::glib::ExitCode::FAILURE;
+        }
+    };
+    i18n::init(
+        store
+            .load_settings()
+            .unwrap_or_default()
+            .language
+            .as_deref(),
+    );
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -70,13 +86,6 @@ pub fn run() -> gtk4::glib::ExitCode {
                 existing.present();
                 return;
             }
-            let store = match ProfileStore::new_default() {
-                Ok(s) => s,
-                Err(e) => {
-                    error!("Failed to initialize profile store: {e}");
-                    return;
-                }
-            };
             let Some(h_rx) = helper_rx_cell.borrow_mut().take() else {
                 return;
             };
@@ -94,7 +103,7 @@ pub fn run() -> gtk4::glib::ExitCode {
 
             let controller = MainController::new(
                 app,
-                store,
+                store.clone(),
                 helper_cmd_tx.clone(),
                 h_rx,
                 t_rx,
@@ -127,25 +136,25 @@ fn setup_gtk_menubar_fallback(app: &adw::Application) {
     let menubar = gio::Menu::new();
 
     let file_menu = gio::Menu::new();
-    file_menu.append(Some("Import From File…"), Some("win.import-ovpn"));
-    file_menu.append(Some("Add Manually…"), Some("win.add-manual"));
+    file_menu.append(Some(&tr("import-file-action")), Some("win.import-ovpn"));
+    file_menu.append(Some(&tr("add-manually")), Some("win.add-manual"));
     let quit_section = gio::Menu::new();
-    quit_section.append(Some("Quit"), Some("win.quit"));
+    quit_section.append(Some(&tr("quit")), Some("win.quit"));
     file_menu.append_section(None, &quit_section);
-    menubar.append_submenu(Some("_File"), &file_menu);
+    menubar.append_submenu(Some(&tr("menu-file")), &file_menu);
 
     let conn_menu = gio::Menu::new();
-    conn_menu.append(Some("Connection Logs"), Some("win.open-logs"));
-    conn_menu.append(Some("Export Logs…"), Some("win.export-logs"));
-    menubar.append_submenu(Some("_Connection"), &conn_menu);
+    conn_menu.append(Some(&tr("connection-logs")), Some("win.open-logs"));
+    conn_menu.append(Some(&tr("export-logs")), Some("win.export-logs"));
+    menubar.append_submenu(Some(&tr("menu-connection")), &conn_menu);
 
     let view_menu = gio::Menu::new();
-    view_menu.append(Some("Settings"), Some("win.open-settings"));
-    menubar.append_submenu(Some("_View"), &view_menu);
+    view_menu.append(Some(&tr("settings")), Some("win.open-settings"));
+    menubar.append_submenu(Some(&tr("menu-view")), &view_menu);
 
     let help_menu = gio::Menu::new();
-    help_menu.append(Some("About Cat VPN"), Some("win.open-about"));
-    menubar.append_submenu(Some("_Help"), &help_menu);
+    help_menu.append(Some(&tr("about")), Some("win.open-about"));
+    menubar.append_submenu(Some(&tr("menu-help")), &help_menu);
 
     app.set_menubar(Some(&menubar));
 }

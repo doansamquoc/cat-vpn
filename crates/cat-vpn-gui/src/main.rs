@@ -2,6 +2,7 @@ mod app;
 mod dbus_client;
 mod desktop_theme;
 mod global_menu;
+mod i18n;
 mod secrets;
 mod traffic_history;
 mod tray;

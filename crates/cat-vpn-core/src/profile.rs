@@ -280,6 +280,8 @@ impl VpnProfile {
 pub struct AppSettings {
     #[serde(default)]
     pub theme: ThemePreference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
@@ -302,6 +304,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemePreference::System,
+            language: None,
             minimize_to_tray: true,
             notifications: true,
             auto_connect_on_startup: false,
