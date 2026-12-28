@@ -176,7 +176,7 @@ GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- \
 
 ## Contributing
 
-See [AGENTS.md](AGENTS.md) for contributor guidelines, testing conventions, and packaging workflow.
+See [AGENTS.md](AGENTS.md) for contributor guidelines, testing conventions, and packaging workflow. Record notable user-visible changes under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) (following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)), and promote them to a dated release section when tagging a new version.
 
 ### Adding a language
 
