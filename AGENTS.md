@@ -20,16 +20,16 @@ cargo build --workspace --release
 cargo deb -p cat-vpn-gui --no-build -o dist/
 ```
 
-These commands mirror CI and produce the Debian package. Update the workspace beta timestamp version (`0.1.2-beta.YYYYMMDDHHMM`) before packaging a new build, and move `[Unreleased]` entries in [CHANGELOG.md](CHANGELOG.md) under the new release heading (with date and GitHub compare link) when cutting a tagged release. Verify the resulting `.deb` using `dpkg-deb -I`. Run `cargo run -p cat-vpn-gui` for local GUI development.
+These commands mirror CI (`.github/workflows/build-packages.yml`) and produce the Debian package. Update the workspace beta timestamp version (`0.1.2-beta.YYYYMMDDHHMM`) before packaging a new build, and move `[Unreleased]` entries in [CHANGELOG.md](CHANGELOG.md) under the new release heading (with date and GitHub compare link) when cutting a tagged release—on tag push, `build-packages.yml` extracts that section (falling back to `[Unreleased]`) as the GitHub Release notes. Verify the resulting `.deb` using `dpkg-deb -I`. Run `cargo run -p cat-vpn-gui` for local GUI development.
 
 ## UI Design System
 
 Keep every page, dialog, menu, and control visually consistent.
 
 - **Design tokens:** shared colors are named GTK colors at the top of `crates/cat-vpn-gui/src/style.css` (`@app_accent`, `@app_success`, `@app_warning`, `@app_error`, surface/border and hover tokens). Use these tokens instead of raw colors or one-off `alpha(...)` values. Shared spacing, margins, sizes, radii, and chart colors live in `crates/cat-vpn-gui/src/ui/tokens.rs` (`SPACE_*` and semantic constants). GTK 4.14 CSS supports named colors but has no custom properties for lengths, so keep component rules in `style.css` in sync with the Rust geometry tokens; the token tests guard the mirrored values.
-- **Menus and popovers:** build custom dropdown menus with `crates/cat-vpn-gui/src/ui/menu.rs` (`menu_popover`, `menu_item_button`, `menu_button`, `connect_action_item`) instead of constructing raw `gtk4::Popover`/`MenuButton` menus. All custom menu items use `.app-menu-item`: regular font weight, compact height/padding matching libadwaita menus, rounded corners, and no dividers. Pass `true` to `menu_item_button` for destructive or warning actions so only the label turns red (`@app_error`).
+- **Menus and popovers:** build custom dropdown menus with `crates/cat-vpn-gui/src/ui/menu.rs` (`menu_popover`, `menu_item_button`, `menu_toggle_item`, `menu_button`, `connect_action_item`) instead of constructing raw `gtk4::Popover`/`MenuButton` menus. All custom menu items use `.app-menu-item`: regular font weight, compact height/padding matching libadwaita menus, rounded corners, and no dividers. Pass `true` to `menu_item_button` for destructive or warning actions so only the label turns red (`@app_error`).
 - **Native controls:** prefer libadwaita widgets (`adw::ComboRow`, `adw::AlertDialog`, `adw::EntryRow`, `adw::SwitchRow`, `adw::PreferencesGroup`, etc.) for standard selection, form, and confirmation flows. Floating `adw::Dialog` instances presented on `gtk4::ApplicationWindow` must guard `force_close()` with a once-flag and clear active dialog references on all close paths so a dialog is never force-closed twice.
-- **Shared component classes:** reuse the semantic classes in `style.css` (`.card`/`.boxed-list`, `.profile-actions`, `.metric-*`, `.traffic-*`, `.log-view`) and standard action classes (`suggested-action`, `destructive-action`, `flat`, `pill`). Add a shared token or class before introducing page-specific styling.
+- **Shared component classes:** reuse the semantic classes in `style.css` (`.card`/`.boxed-list`, `.section-heading`, `.section-count`, `.profile-actions`, `.metric-*`, `.traffic-*`, `.log-view`) and standard action classes (`suggested-action`, `destructive-action`, `flat`, `pill`). Add a shared token or class before introducing page-specific styling.
 
 ## Coding and Testing
 
@@ -37,9 +37,9 @@ Follow rustfmt defaults, four-space indentation, `snake_case` modules and functi
 
 Use local `#[cfg(test)]` modules with `#[test]` or `#[tokio::test]`. Name tests after observable behavior. No numeric coverage threshold is configured. Add regression coverage for parsing, authentication, connection transitions, traffic sampling, multi-session lifecycle, full-tunnel conflict handling, and log redaction. Test desktop changes in both light and dark mode, including closing to tray and reopening during a connection.
 
-The OpenVPN backend must not auto-reconnect when the server halts a session (`Halt command was pushed by server` / `EXITING,server-pushed-halt`); backends should classify it as a non-retryable failure.
+The OpenVPN backend must not auto-reconnect when the server halts a session (`Halt command was pushed by server` / `EXITING,server-pushed-halt`); backends should classify it as a non-retryable failure. `Auto-reconnect on drop` retries unexpected exits only after the current session reached `Connected`, whereas startup auto-connect (`is_startup_auto_connect`) retries initial failures before first connect.
 
-Keep background work event-driven. Update tray and global menu state only when it changes, suspend invisible UI updates, and bound log and chart history. Count only `Connected` sessions in the dashboard and tray. Run the dashboard tip rotation only while its widget is mapped, and send connection notifications on state transitions.
+Keep background work event-driven. Update tray and global menu state only when it changes, suspend invisible UI updates, and bound log and chart history. Group dashboard profiles exclusively into `Connected > Pinned > Recent` (with `Recent` ordered by `last_connected_at` desc, then name) and mirror that order in the tray and global menu. Count only `Connected` sessions in the dashboard and tray, keep the dashboard header to mapped tip rotation only, and send connection notifications on state transitions.
 
 Localize app-owned UI text through `crates/cat-vpn-gui/src/i18n.rs` and the Fluent catalogs in `crates/cat-vpn-gui/locales/`. Keep message IDs and variable names stable, use named arguments for dynamic sentences, and keep VPN/backend diagnostics and serialized values independent of UI language. Use `ui/about_dialog.rs` rather than `adw::AboutDialog`, whose labels follow the desktop locale instead of the app language.
 
