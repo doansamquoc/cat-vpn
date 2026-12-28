@@ -206,7 +206,7 @@ impl MainController {
         if pending_migrations.is_empty() {
             let startup_profiles = startup_auto_connect_ids(&self.state.borrow().profiles);
             for pid in startup_profiles {
-                self.connect_profile(pid);
+                self.connect_profile_with_mode(pid, true);
             }
             return;
         }
@@ -278,7 +278,7 @@ impl MainController {
             }
             let startup_profiles = startup_auto_connect_ids(&c.state.borrow().profiles);
             for pid in startup_profiles {
-                c.connect_profile(pid);
+                c.connect_profile_with_mode(pid, true);
             }
         });
     }
@@ -1138,13 +1138,19 @@ impl MainController {
     }
 
     fn connect_profile(self: &Rc<Self>, id: Uuid) {
+        self.connect_profile_with_mode(id, false);
+    }
+
+    fn connect_profile_with_mode(self: &Rc<Self>, id: Uuid, is_startup_auto_connect: bool) {
         let (mut req, requires_keyring) = {
             let st = self.state.borrow();
             let Some(p) = st.profiles.iter().find(|p| p.id == id) else {
                 self.show_toast(&tr("profile-not-found"));
                 return;
             };
-            (ConnectRequest::from_profile(p), profile_requires_keyring(p))
+            let mut req = ConnectRequest::from_profile(p);
+            req.is_startup_auto_connect = is_startup_auto_connect;
+            (req, profile_requires_keyring(p))
         };
 
         let helper_tx = self.helper_tx.clone();
@@ -1859,7 +1865,13 @@ fn session_notifications(
         }
         let name = resolve_session_name(snap, profiles);
         match snap.state {
-            ConnectionState::Connecting => {
+            ConnectionState::Connecting
+                if prev.is_none()
+                    || matches!(
+                        prev,
+                        Some(ConnectionState::Disconnected | ConnectionState::Error)
+                    ) =>
+            {
                 let body = trf!("notification-connecting-body", name = name.as_str());
                 notifications.push((id, tr("notification-connecting"), body));
             }

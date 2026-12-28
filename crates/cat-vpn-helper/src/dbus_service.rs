@@ -231,6 +231,7 @@ impl HelperService {
             },
             secrets,
             policy: ConnectionPolicy::default(),
+            is_startup_auto_connect: false,
         };
 
         self.session_manager

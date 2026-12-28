@@ -105,6 +105,8 @@ pub struct ConnectRequest {
     pub secrets: HashMap<String, String>,
     #[serde(default)]
     pub policy: ConnectionPolicy,
+    #[serde(default)]
+    pub is_startup_auto_connect: bool,
 }
 
 impl ConnectRequest {
@@ -130,6 +132,7 @@ impl ConnectRequest {
             payload,
             secrets: HashMap::new(),
             policy: profile.policy.clone(),
+            is_startup_auto_connect: false,
         }
     }
 }
@@ -256,9 +259,19 @@ mod tests {
             },
             secrets: HashMap::new(),
             policy: ConnectionPolicy::default(),
+            is_startup_auto_connect: true,
         };
         let json = serde_json::to_string(&req).unwrap();
         let parsed: ConnectRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, req);
+
+        // Legacy requests omitting `is_startup_auto_connect` default to false.
+        let mut legacy_val: serde_json::Value = serde_json::from_str(&json).unwrap();
+        legacy_val
+            .as_object_mut()
+            .unwrap()
+            .remove("is_startup_auto_connect");
+        let legacy: ConnectRequest = serde_json::from_value(legacy_val).unwrap();
+        assert!(!legacy.is_startup_auto_connect);
     }
 }

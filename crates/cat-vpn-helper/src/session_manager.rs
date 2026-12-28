@@ -38,6 +38,7 @@ struct ActiveSessionMeta {
     reconnect_wake: Arc<Notify>,
     waiting_reconnect: bool,
     reconnect_attempt: u32,
+    has_connected: bool,
 }
 
 struct SessionEntry {
@@ -196,7 +197,7 @@ impl SessionManager {
             }
         }
         let session_id = self.next_session_id.fetch_add(1, Ordering::SeqCst) + 1;
-        self.start_attempt_locked(session_id, request, owner_sender, 0)
+        self.start_attempt_locked(session_id, request, owner_sender, 0, false)
             .await
     }
 
@@ -433,6 +434,7 @@ impl SessionManager {
         request: ConnectRequest,
         owner_sender: Option<String>,
         reconnect_attempt: u32,
+        has_connected: bool,
     ) -> crate::backend::BoxFuture<'a, Result<(), BackendError>> {
         Box::pin(async move {
             let backend = self
@@ -440,8 +442,9 @@ impl SessionManager {
                 .get(request.protocol)
                 .ok_or(BackendError::UnsupportedProtocol(request.protocol))?;
 
-            let keep_secrets_for_reconnect =
-                request.policy.auto_reconnect || request.policy.reconnect_on_resume;
+            let keep_secrets_for_reconnect = request.policy.auto_reconnect
+                || request.policy.reconnect_on_resume
+                || request.is_startup_auto_connect;
             let wake = Arc::new(Notify::new());
             let status = StatusSnapshot {
                 state: if reconnect_attempt > 0 {
@@ -486,6 +489,7 @@ impl SessionManager {
                             reconnect_wake: Arc::clone(&wake),
                             waiting_reconnect: false,
                             reconnect_attempt,
+                            has_connected,
                         }),
                     },
                 );
@@ -557,26 +561,37 @@ impl SessionManager {
                         let Some(entry) = map.get_mut(&session_id) else {
                             continue;
                         };
-                        if state == ConnectionState::Connected {
+                        let effective_state = if state == ConnectionState::Connecting
+                            && entry
+                                .meta
+                                .as_ref()
+                                .is_some_and(|meta| meta.reconnect_attempt > 0)
+                        {
+                            ConnectionState::Reconnecting
+                        } else {
+                            state
+                        };
+                        if effective_state == ConnectionState::Connected {
                             if let Some(meta) = entry.meta.as_mut() {
+                                meta.has_connected = true;
                                 meta.reconnect_attempt = 0;
                             }
                         }
-                        entry.status.state = state;
+                        entry.status.state = effective_state;
                         if vpn_ip.is_some() {
                             entry.status.vpn_ip = vpn_ip;
                         }
                         if interface_name.is_some() {
                             entry.status.interface_name = interface_name;
                         }
-                        if state == ConnectionState::Connected {
+                        if effective_state == ConnectionState::Connected {
                             if entry.status.connected_since_epoch.is_none() {
                                 entry.status.connected_since_epoch = Some(now_epoch());
                             }
                             entry.status.auth_url = None;
                             entry.status.reconnect_attempt = 0;
                         }
-                        if !state.is_active() {
+                        if !effective_state.is_active() {
                             entry.status.connected_since_epoch = None;
                             entry.status.auth_url = None;
                         }
@@ -718,9 +733,12 @@ impl SessionManager {
                         return;
                     };
                     let policy = &meta.request.policy;
-                    let can_retry = policy.auto_reconnect
-                        && (policy.max_reconnect_attempts == 0
-                            || meta.reconnect_attempt < policy.max_reconnect_attempts);
+                    let allow_drop_retry = policy.auto_reconnect && meta.has_connected;
+                    let allow_startup_retry =
+                        meta.request.is_startup_auto_connect && !meta.has_connected;
+                    let within_limit = policy.max_reconnect_attempts == 0
+                        || meta.reconnect_attempt < policy.max_reconnect_attempts;
+                    let can_retry = (allow_drop_retry || allow_startup_retry) && within_limit;
                     if can_retry {
                         let attempt = meta.reconnect_attempt + 1;
                         let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -730,7 +748,8 @@ impl SessionManager {
                         let wake = Arc::clone(&meta.reconnect_wake);
                         let req = meta.request.clone();
                         let owner_sender = meta.owner_sender.clone();
-                        Some((attempt, req, owner_sender, cancel_rx, wake))
+                        let has_connected = meta.has_connected;
+                        Some((attempt, has_connected, req, owner_sender, cancel_rx, wake))
                     } else {
                         entry.meta = None;
                         entry.status.state = ConnectionState::Error;
@@ -742,7 +761,9 @@ impl SessionManager {
                     }
                 };
 
-                let Some((attempt, req, owner_sender, cancel_rx, wake)) = next_plan else {
+                let Some((attempt, has_connected, req, owner_sender, cancel_rx, wake)) = next_plan
+                else {
+                    self.purge_pending_auth(session_id).await;
                     self.emit_current().await;
                     return;
                 };
@@ -801,7 +822,7 @@ impl SessionManager {
                 };
                 if still_same {
                     let _ = self
-                        .start_attempt_locked(session_id, req, owner_sender, attempt)
+                        .start_attempt_locked(session_id, req, owner_sender, attempt, has_connected)
                         .await;
                 }
             }
@@ -1066,7 +1087,8 @@ mod tests {
         net_changes: Arc<AtomicUsize>,
         resumes: Arc<AtomicUsize>,
         txs: MockTxMap,
-        fail_first_unexpected: bool,
+        fail_attempts: Arc<Mutex<Vec<usize>>>,
+        emit_connecting_on_start: bool,
     }
 
     impl MockBackend {
@@ -1078,7 +1100,21 @@ mod tests {
                 net_changes: Arc::new(AtomicUsize::new(0)),
                 resumes: Arc::new(AtomicUsize::new(0)),
                 txs: Arc::new(Mutex::new(HashMap::new())),
-                fail_first_unexpected: false,
+                fail_attempts: Arc::new(Mutex::new(Vec::new())),
+                emit_connecting_on_start: false,
+            })
+        }
+
+        fn failing_on(proto: VpnProtocol, attempts: Vec<usize>) -> Arc<Self> {
+            Arc::new(Self {
+                proto,
+                starts: Arc::new(AtomicUsize::new(0)),
+                stops: Arc::new(AtomicUsize::new(0)),
+                net_changes: Arc::new(AtomicUsize::new(0)),
+                resumes: Arc::new(AtomicUsize::new(0)),
+                txs: Arc::new(Mutex::new(HashMap::new())),
+                fail_attempts: Arc::new(Mutex::new(attempts)),
+                emit_connecting_on_start: true,
             })
         }
     }
@@ -1096,11 +1132,24 @@ mod tests {
             _dns: Arc<DnsManager>,
         ) -> BoxFuture<'_, Result<(), BackendError>> {
             let count = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
-            let fail_first = self.fail_first_unexpected;
+            let fail_attempts = Arc::clone(&self.fail_attempts);
+            let emit_connecting = self.emit_connecting_on_start;
             let txs = Arc::clone(&self.txs);
             Box::pin(async move {
                 txs.lock().await.insert(session_id, events.clone());
-                if fail_first && count == 1 {
+                if emit_connecting {
+                    let _ = events.send(SessionEvent {
+                        session_id,
+                        event: BackendEvent::StateChanged {
+                            state: ConnectionState::Connecting,
+                            vpn_ip: None,
+                            interface_name: None,
+                            error_message: None,
+                        },
+                    });
+                }
+                let should_fail = fail_attempts.lock().await.contains(&count);
+                if should_fail {
                     let _ = events.send(SessionEvent {
                         session_id,
                         event: BackendEvent::SessionEnded {
@@ -1190,6 +1239,7 @@ mod tests {
                 max_reconnect_attempts: 3,
                 ..ConnectionPolicy::default()
             },
+            is_startup_auto_connect: false,
         }
     }
 
@@ -1350,17 +1400,97 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_reconnects_on_unexpected_exit_but_not_on_auth_failure() {
+    async fn does_not_auto_reconnect_when_initial_connect_fails_before_connected() {
+        let dir = temp_state_dir("no_initial_retry");
+        // Attempt 1 fails immediately; attempt 2 connects; attempt 3 (new session after disconnect) fails immediately.
+        let mock = MockBackend::failing_on(VpnProtocol::IkeV2, vec![1, 3]);
+        let mut reg = BackendRegistry::new();
+        reg.register(Arc::clone(&mock) as Arc<dyn DynVpnBackend>);
+        let mgr = SessionManager::new_for_test(
+            Arc::new(reg),
+            Arc::new(DnsManager::new_with_dir(dir.clone())),
+            dir.join("state.json"),
+            20,
+        );
+
+        // Fresh manual connect fails before reaching Connected -> stops at Error without retry.
+        mgr.connect(make_req(VpnProtocol::IkeV2, true))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(mock.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(mgr.get_status().await.state, ConnectionState::Error);
+
+        // Connect succeeds in session #2, then user disconnects.
+        mgr.connect(make_req(VpnProtocol::IkeV2, true))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(mock.starts.load(Ordering::SeqCst), 2);
+        assert_eq!(mgr.get_status().await.state, ConnectionState::Connected);
+        mgr.disconnect().await.unwrap();
+
+        // A brand new manual session on the same profile starts with has_connected = false:
+        // failing before Connected must again stop at Error without retrying.
+        mgr.connect(make_req(VpnProtocol::IkeV2, true))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(mock.starts.load(Ordering::SeqCst), 3);
+        assert_eq!(mgr.get_status().await.state, ConnectionState::Error);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn startup_auto_connect_retries_initial_failure_and_keeps_reconnecting_state() {
+        let dir = temp_state_dir("startup_retry");
+        let mock = MockBackend::failing_on(VpnProtocol::OpenVpn, vec![1]);
+        let mut reg = BackendRegistry::new();
+        reg.register(Arc::clone(&mock) as Arc<dyn DynVpnBackend>);
+        let mgr = SessionManager::new_for_test(
+            Arc::new(reg),
+            Arc::new(DnsManager::new_with_dir(dir.clone())),
+            dir.join("state.json"),
+            20,
+        );
+        let sink = RecordingSink::new();
+        mgr.set_event_sink(Arc::clone(&sink) as Arc<dyn SessionEventSink>)
+            .await;
+
+        let mut req = make_req(VpnProtocol::OpenVpn, false);
+        req.policy.reconnect_on_resume = false;
+        req.is_startup_auto_connect = true;
+        req.secrets.insert("password".into(), "secret".into());
+
+        mgr.connect(req).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        assert_eq!(mock.starts.load(Ordering::SeqCst), 2);
+        assert_eq!(mgr.get_status().await.state, ConnectionState::Connected);
+
+        // Once Reconnecting starts, backend's Connecting emission must not downgrade state back to Connecting.
+        let states: Vec<ConnectionState> =
+            sink.states.lock().await.iter().map(|s| s.state).collect();
+        let first_reconnecting = states
+            .iter()
+            .position(|s| *s == ConnectionState::Reconnecting)
+            .expect("expected Reconnecting state");
+        let first_connected = states
+            .iter()
+            .position(|s| *s == ConnectionState::Connected)
+            .expect("expected Connected state");
+        assert!(
+            !states[first_reconnecting..first_connected].contains(&ConnectionState::Connecting),
+            "unexpected Connecting state during Reconnecting cycle: {states:?}"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn auto_reconnects_after_drop_across_multiple_attempts_but_not_on_auth_failure() {
         let dir = temp_state_dir("reconnect");
-        let mock = Arc::new(MockBackend {
-            proto: VpnProtocol::OpenVpn,
-            starts: Arc::new(AtomicUsize::new(0)),
-            stops: Arc::new(AtomicUsize::new(0)),
-            net_changes: Arc::new(AtomicUsize::new(0)),
-            resumes: Arc::new(AtomicUsize::new(0)),
-            txs: Arc::new(Mutex::new(HashMap::new())),
-            fail_first_unexpected: true,
-        });
+        // Attempt 1 connects; after drop, attempt 2 fails while network is still down; attempt 3 reconnects.
+        let mock = MockBackend::failing_on(VpnProtocol::OpenVpn, vec![2]);
         let mut reg = BackendRegistry::new();
         reg.register(Arc::clone(&mock) as Arc<dyn DynVpnBackend>);
         let mgr = SessionManager::new_for_test(
@@ -1373,8 +1503,24 @@ mod tests {
         mgr.connect(make_req(VpnProtocol::OpenVpn, true))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        assert_eq!(mock.starts.load(Ordering::SeqCst), 2);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(mock.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(mgr.get_status().await.state, ConnectionState::Connected);
+
+        // Simulate an unexpected drop after the session reached Connected.
+        let (sid, tx) = {
+            let txs = mock.txs.lock().await;
+            let (&sid, tx) = txs.iter().next().unwrap();
+            (sid, tx.clone())
+        };
+        let _ = tx.send(SessionEvent {
+            session_id: sid,
+            event: BackendEvent::SessionEnded {
+                reason: SessionEndReason::UnexpectedExit("network lost".into()),
+            },
+        });
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        assert_eq!(mock.starts.load(Ordering::SeqCst), 3);
         assert_eq!(mgr.get_status().await.state, ConnectionState::Connected);
 
         let (sid, tx) = {
@@ -1389,7 +1535,7 @@ mod tests {
             },
         });
         tokio::time::sleep(Duration::from_millis(60)).await;
-        assert_eq!(mock.starts.load(Ordering::SeqCst), 2);
+        assert_eq!(mock.starts.load(Ordering::SeqCst), 3);
         assert_eq!(mgr.get_status().await.state, ConnectionState::Error);
         let _ = fs::remove_dir_all(dir);
     }

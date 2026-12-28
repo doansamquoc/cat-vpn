@@ -719,6 +719,43 @@ fn session_notifications_name_disconnected_and_errored_vpns_per_session() {
         )]
     );
     assert!(session_notifications(&err_map, &BTreeMap::new(), &profiles).is_empty());
+
+    // Connecting notifies once on a fresh session, but not when returning from Reconnecting or SSO wait.
+    let connecting = StatusSnapshot {
+        session_id: 3,
+        state: ConnectionState::Connecting,
+        profile_id: Some(office_profile.id.to_string()),
+        profile_name: Some("Office".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        session_notifications(
+            &BTreeMap::new(),
+            &BTreeMap::from([(3, connecting.clone())]),
+            &profiles
+        ),
+        vec![(
+            3,
+            "Cat VPN Connecting".to_owned(),
+            "Connecting to Office…".to_owned(),
+        )]
+    );
+    let mut reconnecting = connecting.clone();
+    reconnecting.state = ConnectionState::Reconnecting;
+    assert!(session_notifications(
+        &BTreeMap::from([(3, reconnecting)]),
+        &BTreeMap::from([(3, connecting.clone())]),
+        &profiles
+    )
+    .is_empty());
+    let mut waiting_sso = connecting.clone();
+    waiting_sso.state = ConnectionState::WaitingForBrowserAuth;
+    assert!(session_notifications(
+        &BTreeMap::from([(3, waiting_sso)]),
+        &BTreeMap::from([(3, connecting)]),
+        &profiles
+    )
+    .is_empty());
 }
 
 #[test]
