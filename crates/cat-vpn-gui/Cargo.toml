@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Lightweight GTK4 + Libadwaita VPN client for OpenVPN and WireGuard"
+description = "Lightweight GTK4 + Libadwaita VPN client for OpenVPN, WireGuard, and IKEv2/IPsec"
 
 [[bin]]
 name = "cat-vpn"
@@ -39,7 +39,7 @@ maintainer = "Cat VPN Contributors <dev@cat-vpn.local>"
 copyright = "2026 Cat VPN Contributors"
 license-file = ["../../LICENSE", "0"]
 depends = "libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), polkitd | policykit-1, xdg-utils"
-suggests = "openvpn (>= 2.6), wireguard-tools, iproute2"
+suggests = "openvpn (>= 2.6), wireguard-tools, iproute2, charon-systemd, strongswan-swanctl, libcharon-extauth-plugins, libcharon-extra-plugins, libstrongswan-extra-plugins"
 section = "net"
 priority = "optional"
 maintainer-scripts = "../../packaging/deb/"
