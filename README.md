@@ -9,13 +9,13 @@
 [![Build Status](https://github.com/doansamquoc/cat-vpn/actions/workflows/build-deb.yml/badge.svg)](https://github.com/doansamquoc/cat-vpn/actions)
 ![GitHub Stars](https://img.shields.io/github/stars/doansamquoc/cat-vpn?style=social)
 
-Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides a convenient desktop interface for connecting to VPN profiles and managing VPN engines without using the terminal for everyday operations. Built with Rust and GTK4, it supports OpenVPN and WireGuard, including browser-based AWS Client VPN authentication.
+Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides a convenient desktop interface for connecting to VPN profiles and managing VPN engines without using the terminal for everyday operations. Built with Rust and GTK4, it supports OpenVPN, WireGuard, and IKEv2/IPsec, including browser-based AWS Client VPN authentication.
 
 ## Features
 
-- Import OpenVPN `.ovpn` files and WireGuard `.conf` files or create profiles manually.
-- Manage multiple VPN profiles, connect several OpenVPN or WireGuard profiles at the same time, and control each session from the main window or system tray.
-- OpenVPN authentication with username and password, client certificates, one-time passwords (OTP), and browser-based WEB_AUTH/SAML sign-in, including AWS Client VPN flows.
+- Import OpenVPN `.ovpn`, WireGuard `.conf`, and strongSwan `.sswan` files or create profiles manually.
+- Manage multiple VPN profiles, connect several OpenVPN, WireGuard, or IKEv2/IPsec profiles at the same time, and control each session from the main window or system tray.
+- OpenVPN authentication with username and password, client certificates, one-time passwords (OTP), and browser-based WEB_AUTH/SAML sign-in, including AWS Client VPN flows; IKEv2/IPsec authentication with EAP-MSCHAPv2, Pre-Shared Key (PSK), Certificate (Pubkey), and EAP-TLS.
 - Live connection status, VPN IP, connection duration, traffic totals, and download/upload speed charts.
 - English and Vietnamese interface languages, including the tray menu and connection notifications.
 - Connection logs with copy, export, and clear actions. Logs are prefixed with the profile and session ID, and credentials, auth tokens, and sign-in URLs are redacted automatically.
@@ -29,6 +29,7 @@ Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides
 | --- | --- |
 | OpenVPN 2.6+ | Supported |
 | WireGuard | Supported (built-in routing, DNS, and handshake watchdog) |
+| IKEv2 / IPsec | Supported (strongSwan `charon-systemd` via VICI + Linux XFRM interfaces) |
 
 ### Adding an engine
 
@@ -41,7 +42,7 @@ Cat VPN manages system-installed engines. The helper resolves an engine ID to a 
 
 ## Installation
 
-Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, system D-Bus, and PolicyKit. A desktop Secret Service provider stores saved passwords, key passphrases, OpenVPN private/TLS keys, and WireGuard keys securely in the OS keyring. Engine management automatically detects `apt` (Debian/Ubuntu), `dnf5`/`dnf` (Fedora), and `pacman` (Arch Linux) and requires administrator authorization.
+Cat VPN targets Linux desktops with GTK 4.14 or newer, libadwaita 1.5 or newer, system D-Bus, and PolicyKit. A desktop Secret Service provider stores saved passwords, key passphrases, OpenVPN private/TLS keys, WireGuard keys, and IKEv2 PSK/private keys securely in the OS keyring. Engine management automatically detects `apt` (Debian/Ubuntu), `dnf5`/`dnf` (Fedora), and `pacman` (Arch Linux) and requires administrator authorization.
 
 ### Ubuntu / Debian
 
@@ -77,7 +78,7 @@ cat-vpn
 
 The dashboard header shows a different tip every five seconds. When a VPN connects, the header shows the connected count immediately, then alternates between the count and tips.
 
-Only one full-tunnel session can be active at a time. Connecting a second full-tunnel profile is rejected, while split-tunnel profiles can run alongside it. WireGuard sessions use per-session interfaces, routing tables, and firewall marks; OpenVPN sessions run separate management sockets. If the VPN server halts a session (for example, another login with the same user replaced it), Cat VPN reports the reason and does not auto-reconnect that session.
+Only one full-tunnel session can be active at a time. Connecting a second full-tunnel profile is rejected, while split-tunnel profiles can run alongside it. WireGuard sessions use per-session interfaces, routing tables, and firewall marks; IKEv2/IPsec sessions use per-session Linux XFRM interfaces (`catipsec*`) and strongSwan VICI; OpenVPN sessions run separate management sockets. If the VPN server halts a session (for example, another login with the same user replaced it), Cat VPN reports the reason and does not auto-reconnect that session.
 
 Open **Settings** to manage the installed VPN engines, appearance, notifications, and startup behavior.
 
@@ -166,11 +167,11 @@ GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- \
 ## Configuration and Troubleshooting
 
 - Profiles are stored in `~/.local/share/cat-vpn/profiles/` by default. Settings are stored in `~/.config/cat-vpn/settings.json`. XDG directory overrides are respected. Profile and runtime files are written atomically with owner-only (`0600`/`0700`) permissions.
-- Saved passwords, key passphrases, OpenVPN private and TLS keys, and WireGuard private/preshared keys are stored in the desktop Secret Service (OS keyring) rather than plaintext profile files. Legacy OpenVPN profiles with embedded private or TLS keys are migrated to the keyring automatically on startup when available.
-- WireGuard configuration is streamed to `wg setconf` over standard input instead of temporary key files, authentication and `WEB_AUTH` D-Bus signals are unicast to the owning session client, and sensitive in-memory buffers are zeroized after use.
+- Saved passwords, key passphrases, OpenVPN private and TLS keys, WireGuard private/preshared keys, and IKEv2 credentials/PSK/client keys are stored in the desktop Secret Service (OS keyring) rather than plaintext profile files. Legacy OpenVPN profiles with embedded private or TLS keys are migrated to the keyring automatically on startup when available.
+- WireGuard configuration is streamed to `wg setconf` over standard input instead of temporary key files, IKEv2 credentials and connections are pushed in-memory to `charon-systemd` over the root-only VICI Unix socket (`/run/charon.vici`), authentication and `WEB_AUTH` D-Bus signals are unicast to the owning session client, and sensitive in-memory buffers are zeroized after use.
 - Engine installation, repair, and removal use a separate PolicyKit action (`io.github.catvpn.manage-engines`) requiring administrator authentication, distinct from regular VPN session management (`io.github.catvpn.manage`).
 - Use **Connection Logs** to inspect or export connection messages. Exported logs redact passwords, usernames, WEB_AUTH/SAML URLs, and auth tokens, and include the profile name and session ID on each line. For helper diagnostics, use `journalctl -u cat-vpn-helper.service` on a systemd-based installation.
-- Profiles that use `redirect-gateway` (or WireGuard `0.0.0.0/0` / `::/0`) count as full-tunnel. Only one can be active at a time.
+- Profiles that use `redirect-gateway` (or WireGuard `0.0.0.0/0` / `::/0`, or IKEv2 remote subnet `0.0.0.0/0` / `::/0`) count as full-tunnel. Only one can be active at a time.
 - Old exported log files may still contain sensitive data from before redaction was added; delete them before sharing and prefer exporting a fresh log.
 
 ## Contributing
