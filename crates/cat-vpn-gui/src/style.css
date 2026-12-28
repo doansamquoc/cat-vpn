@@ -41,6 +41,17 @@
     background-color: @app_badge_bg;
 }
 
+.section-heading {
+    font-size: 0.9em;
+    font-weight: 500;
+}
+
+.section-count {
+    font-size: 0.85em;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
 .card,
 .boxed-list {
     background-color: transparent;

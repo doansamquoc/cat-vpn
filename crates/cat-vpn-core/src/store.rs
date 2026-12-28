@@ -174,6 +174,8 @@ impl ProfileStore {
         copy.id = Uuid::new_v4();
         copy.name = format!("{} (Copy)", copy.name);
         copy.policy.auto_connect_on_startup = false;
+        copy.pinned = false;
+        copy.last_connected_at = None;
         copy.created_at = now;
         copy.updated_at = now;
         self.save_profile(&copy)?;
@@ -236,12 +238,16 @@ mod tests {
             },
         );
         profile.policy.auto_connect_on_startup = true;
+        profile.pinned = true;
+        profile.last_connected_at = Some(1_700_000_123);
         store.save_profile(&profile).unwrap();
 
         let list = store.list_profiles().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, profile.id);
         assert!(list[0].policy.auto_connect_on_startup);
+        assert!(list[0].pinned);
+        assert_eq!(list[0].last_connected_at, Some(1_700_000_123));
 
         #[cfg(unix)]
         {
@@ -257,6 +263,8 @@ mod tests {
         let dup = store.duplicate_profile(profile.id).unwrap();
         assert_ne!(dup.id, profile.id);
         assert!(!dup.policy.auto_connect_on_startup);
+        assert!(!dup.pinned);
+        assert_eq!(dup.last_connected_at, None);
         assert_eq!(store.list_profiles().unwrap().len(), 2);
 
         store.delete_profile(dup.id).unwrap();
@@ -333,6 +341,8 @@ mod tests {
                 ..Default::default()
             }),
             policy: ConnectionPolicy::default(),
+            pinned: false,
+            last_connected_at: None,
             created_at: 1,
             updated_at: 1,
         };
@@ -352,6 +362,8 @@ mod tests {
                 ..Default::default()
             }),
             policy: ConnectionPolicy::default(),
+            pinned: false,
+            last_connected_at: None,
             created_at: 1,
             updated_at: 1,
         };

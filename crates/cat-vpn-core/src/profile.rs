@@ -147,6 +147,10 @@ pub struct VpnProfile {
     pub source: ProfileSource,
     pub config: ProtocolConfig,
     pub policy: ConnectionPolicy,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_connected_at: Option<u64>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -166,6 +170,10 @@ struct RawVpnProfile {
     openvpn: Option<OpenVpnConfig>,
     #[serde(default)]
     policy: ConnectionPolicy,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    last_connected_at: Option<u64>,
     created_at: u64,
     updated_at: u64,
 }
@@ -191,6 +199,8 @@ impl<'de> Deserialize<'de> for VpnProfile {
             source: raw.source,
             config,
             policy: raw.policy,
+            pinned: raw.pinned,
+            last_connected_at: raw.last_connected_at,
             created_at: raw.created_at,
             updated_at: raw.updated_at,
         })
@@ -211,6 +221,8 @@ impl VpnProfile {
             source: ProfileSource::Manual,
             config,
             policy: ConnectionPolicy::default(),
+            pinned: false,
+            last_connected_at: None,
             created_at: now,
             updated_at: now,
         }
@@ -225,6 +237,8 @@ impl VpnProfile {
             source: ProfileSource::ImportedFile,
             config,
             policy: ConnectionPolicy::default(),
+            pinned: false,
+            last_connected_at: None,
             created_at: now,
             updated_at: now,
         }
@@ -570,7 +584,17 @@ mod tests {
         assert_eq!(loaded.source, ProfileSource::ImportedFile);
         assert!(loaded.policy.auto_reconnect);
         assert!(loaded.policy.reconnect_on_resume);
+        assert!(!loaded.pinned);
+        assert_eq!(loaded.last_connected_at, None);
         assert_eq!(loaded.openvpn().unwrap().remote_host, "vpn.legacy.local");
+
+        let mut pinned_recent = loaded;
+        pinned_recent.pinned = true;
+        pinned_recent.last_connected_at = Some(1_700_000_000);
+        let round_trip: VpnProfile =
+            serde_json::from_str(&serde_json::to_string(&pinned_recent).unwrap()).unwrap();
+        assert!(round_trip.pinned);
+        assert_eq!(round_trip.last_connected_at, Some(1_700_000_000));
     }
 
     #[test]

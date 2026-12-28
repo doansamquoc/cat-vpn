@@ -17,7 +17,7 @@ use crate::ui::auth_dialog::{
     present_auth_dialog, present_web_auth_dialog, ActiveAuthDialog, ActiveWebAuthDialog,
 };
 use crate::ui::logs_page::{format_logs_for_export, format_utc_filename_timestamp, LogsPage};
-use crate::ui::main_page::{MainPage, MainPageCallbacks};
+use crate::ui::main_page::{partition_profiles, MainPage, MainPageCallbacks};
 use crate::ui::nav_drawer::{NavDrawer, NavDrawerCallbacks};
 use crate::ui::profile_form::build_profile_form_page;
 use crate::ui::settings_page::{apply_theme, EngineActionCallbacks, SettingsPage};
@@ -454,21 +454,7 @@ impl MainController {
             Some(active_names.join(" + "))
         };
         let visible = self.visible();
-        let items: Vec<TrayProfileItem> =
-            st.profiles
-                .iter()
-                .map(|p| {
-                    let pid = p.id.to_string();
-                    let active = st.sessions.values().any(|s| {
-                        s.state.is_active() && s.profile_id.as_deref() == Some(pid.as_str())
-                    });
-                    TrayProfileItem {
-                        id: p.id,
-                        name: p.name.clone(),
-                        active,
-                    }
-                })
-                .collect();
+        let items = ordered_tray_profile_items(&st.profiles, &st.sessions);
         drop(st);
 
         if let Some(handle) = self.tray_handle.clone() {
@@ -815,6 +801,40 @@ impl MainController {
 
         {
             let mut st = self.state.borrow_mut();
+            let mut updated_profiles = Vec::new();
+            for (sid, snap) in &new_map {
+                if snap.state != ConnectionState::Connected {
+                    continue;
+                }
+                let newly_connected = old_map
+                    .get(sid)
+                    .is_none_or(|old| old.state != ConnectionState::Connected);
+                if !newly_connected {
+                    continue;
+                }
+                let Some(pid) = snap
+                    .profile_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                else {
+                    continue;
+                };
+                let connected_ts = snap.connected_since_epoch.unwrap_or_else(now_epoch_secs);
+                if let Some(profile) = st.profiles.iter_mut().find(|p| p.id == pid) {
+                    if profile
+                        .last_connected_at
+                        .is_none_or(|prev| connected_ts > prev)
+                    {
+                        profile.last_connected_at = Some(connected_ts);
+                        updated_profiles.push(profile.clone());
+                    }
+                }
+            }
+            for profile in updated_profiles {
+                if let Err(e) = st.store.save_profile(&profile) {
+                    warn!("Failed to save last_connected_at for {}: {e}", profile.id);
+                }
+            }
             st.sessions = new_map;
             st.status = status.clone();
             st.expanded_profile_id = expanded_id;
@@ -1365,6 +1385,30 @@ impl MainController {
         self.refresh_ui();
         self.sync_tray();
         self.show_toast(&trf!("saved-profile", name = pname.as_str()));
+    }
+
+    fn toggle_pin(&self, id: Uuid) {
+        let updated = {
+            let mut st = self.state.borrow_mut();
+            let Some(mut profile) = st.profiles.iter().find(|p| p.id == id).cloned() else {
+                return;
+            };
+            profile.pinned = !profile.pinned;
+            profile.updated_at = now_epoch_secs();
+            if let Err(e) = st.store.save_profile(&profile) {
+                drop(st);
+                self.show_toast(&trf!("save-profile-failed", error = e.to_string()));
+                return;
+            }
+            if let Some(slot) = st.profiles.iter_mut().find(|p| p.id == id) {
+                *slot = profile;
+            }
+            true
+        };
+        if updated {
+            self.refresh_ui();
+            self.sync_tray();
+        }
     }
 
     fn toggle_auto_connect(&self, id: Uuid) {
@@ -1930,6 +1974,21 @@ fn profile_requires_keyring(profile: &VpnProfile) -> bool {
             .ikev2()
             .is_some_and(|ike| ike.has_client_key || ike.auth_mode.needs_client_cert()),
     }
+}
+
+fn ordered_tray_profile_items(
+    profiles: &[VpnProfile],
+    sessions: &BTreeMap<u64, StatusSnapshot>,
+) -> Vec<TrayProfileItem> {
+    partition_profiles(profiles, sessions)
+        .into_iter()
+        .flat_map(|section| section.rows)
+        .map(|(profile, session)| TrayProfileItem {
+            id: profile.id,
+            name: profile.name.clone(),
+            active: session.is_some_and(|s| s.state.is_active()),
+        })
+        .collect()
 }
 
 fn startup_auto_connect_ids(profiles: &[VpnProfile]) -> Vec<Uuid> {

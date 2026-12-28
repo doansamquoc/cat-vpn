@@ -106,6 +106,8 @@ mod tests {
             "@define-color app_success",
             "@define-color app_warning",
             "@define-color app_error",
+            ".section-heading",
+            ".section-count",
             ".app-menu-item",
             "popover.app-menu > contents",
         ] {

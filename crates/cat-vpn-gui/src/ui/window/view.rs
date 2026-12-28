@@ -242,6 +242,7 @@ impl WindowUi {
         let weak_connect = weak.clone();
         let weak_disconnect = weak.clone();
         let weak_edit = weak.clone();
+        let weak_pin = weak.clone();
         let weak_auto_connect = weak.clone();
         let weak_dup = weak.clone();
         let weak_del = weak.clone();
@@ -301,6 +302,11 @@ impl WindowUi {
                 on_edit_profile: Rc::new(move |id| {
                     if let Some(c) = weak_edit.upgrade() {
                         c.edit_profile(id);
+                    }
+                }),
+                on_toggle_pin: Rc::new(move |id| {
+                    if let Some(c) = weak_pin.upgrade() {
+                        c.toggle_pin(id);
                     }
                 }),
                 on_toggle_auto_connect: Rc::new(move |id| {

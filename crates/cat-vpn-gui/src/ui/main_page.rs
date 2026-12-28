@@ -10,9 +10,93 @@ use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProfileSectionKind {
+    Connected,
+    Pinned,
+    Recent,
+}
+
+impl ProfileSectionKind {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Connected => "section-connected",
+            Self::Pinned => "section-pinned",
+            Self::Recent => "section-recent",
+        }
+    }
+}
+
+pub(super) struct ProfileSection<'a> {
+    pub kind: ProfileSectionKind,
+    pub rows: Vec<(&'a VpnProfile, Option<&'a StatusSnapshot>)>,
+}
+
+/// Groups profiles into mutually exclusive dashboard sections ordered by
+/// `Connected > Pinned > Recent`, omitting empty sections.
+///
+/// Only profiles whose active session is `ConnectionState::Connected` enter
+/// `Connected`; in-progress or failed states stay in `Pinned` or `Recent`.
+pub(super) fn partition_profiles<'a>(
+    profiles: &'a [VpnProfile],
+    sessions: &'a BTreeMap<u64, StatusSnapshot>,
+) -> Vec<ProfileSection<'a>> {
+    let mut connected = Vec::new();
+    let mut pinned = Vec::new();
+    let mut recent = Vec::new();
+
+    for profile in profiles {
+        let pid = profile.id.to_string();
+        let session = sessions
+            .values()
+            .filter(|s| s.profile_id.as_deref() == Some(pid.as_str()))
+            .max_by_key(|s| (u8::from(s.state.is_active()), s.session_id));
+
+        if session.is_some_and(|s| s.state == ConnectionState::Connected) {
+            connected.push((profile, session));
+        } else if profile.pinned {
+            pinned.push((profile, session));
+        } else {
+            recent.push((profile, session));
+        }
+    }
+
+    connected.sort_by(|(a, _), (b, _)| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    pinned.sort_by(|(a, _), (b, _)| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    recent.sort_by(|(a, _), (b, _)| {
+        Reverse(a.last_connected_at)
+            .cmp(&Reverse(b.last_connected_at))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut sections = Vec::with_capacity(3);
+    for (kind, rows) in [
+        (ProfileSectionKind::Connected, connected),
+        (ProfileSectionKind::Pinned, pinned),
+        (ProfileSectionKind::Recent, recent),
+    ] {
+        if !rows.is_empty() {
+            sections.push(ProfileSection { kind, rows });
+        }
+    }
+    sections
+}
 
 #[derive(Clone)]
 pub struct MainPageCallbacks {
@@ -26,6 +110,7 @@ pub struct MainPageCallbacks {
     pub on_connect_profile: Rc<dyn Fn(Uuid)>,
     pub on_disconnect_session: Rc<dyn Fn(u64)>,
     pub on_edit_profile: Rc<dyn Fn(Uuid)>,
+    pub on_toggle_pin: Rc<dyn Fn(Uuid)>,
     pub on_toggle_auto_connect: Rc<dyn Fn(Uuid)>,
     pub on_duplicate_profile: Rc<dyn Fn(Uuid)>,
     pub on_delete_profile: Rc<dyn Fn(Uuid)>,
@@ -43,7 +128,7 @@ struct DetailWidgets {
 #[derive(Clone)]
 pub struct MainPage {
     pub page: adw::NavigationPage,
-    dashboard_status: Rc<DashboardStatus>,
+    _dashboard_status: Rc<DashboardStatus>,
     profiles_list: gtk4::Box,
     profiles_scroll: gtk4::ScrolledWindow,
     empty_status: adw::StatusPage,
@@ -117,6 +202,10 @@ impl MainPage {
 
         let profiles_list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
+            .spacing(tokens::SPACE_12)
+            .margin_start(tokens::PAGE_MARGIN)
+            .margin_end(tokens::PAGE_MARGIN)
+            .margin_bottom(tokens::PAGE_MARGIN)
             .hexpand(true)
             .build();
 
@@ -124,10 +213,6 @@ impl MainPage {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vexpand(true)
             .propagate_natural_height(false)
-            .margin_start(tokens::PAGE_MARGIN)
-            .margin_end(tokens::PAGE_MARGIN)
-            .margin_bottom(tokens::PAGE_MARGIN)
-            .css_classes(["card"])
             .child(&profiles_list)
             .build();
 
@@ -178,7 +263,7 @@ impl MainPage {
 
         Self {
             page,
-            dashboard_status,
+            _dashboard_status: dashboard_status,
             profiles_list,
             profiles_scroll,
             empty_status,
@@ -237,157 +322,195 @@ impl MainPage {
         self.profiles_scroll.set_visible(has_profiles);
         self.empty_status.set_visible(!has_profiles);
 
-        let connected_count = sessions
-            .values()
-            .filter(|session| session.state == ConnectionState::Connected)
-            .count();
-        self.dashboard_status.set_connected_count(connected_count);
-
-        let mut rows: Vec<_> = profiles
-            .iter()
-            .map(|profile| {
-                let pid = profile.id.to_string();
-                let session = sessions
-                    .values()
-                    .filter(|s| s.profile_id.as_deref() == Some(pid.as_str()))
-                    .max_by_key(|s| (u8::from(s.state.is_active()), s.session_id));
-                (profile, session)
-            })
-            .collect();
-        rows.sort_by_key(|(_, session)| {
-            !session.is_some_and(|s| s.state == ConnectionState::Connected)
-        });
+        let sections = partition_profiles(profiles, sessions);
 
         let mut new_details = None;
-        for (index, (profile, session)) in rows.into_iter().enumerate() {
-            if index > 0 {
-                self.profiles_list
-                    .append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-            }
-
-            let pid = profile.id;
-            let state = session.map(|s| s.state);
-            let connected = state == Some(ConnectionState::Connected);
-            let expanded = connected && expanded_id == Some(pid);
-
-            let item = gtk4::Box::builder()
+        let mut scroll_target: Option<gtk4::Box> = None;
+        for section in sections {
+            let section_box = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
-                .spacing(tokens::SPACE_8)
-                .margin_top(tokens::SPACE_10)
-                .margin_bottom(tokens::SPACE_10)
-                .margin_start(tokens::SPACE_12)
-                .margin_end(tokens::SPACE_12)
+                .spacing(tokens::SPACE_6)
                 .build();
-            let row = gtk4::Box::builder()
+
+            let header = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
-                .spacing(tokens::SPACE_10)
+                .spacing(tokens::SPACE_6)
+                .margin_start(tokens::SPACE_2)
                 .build();
+            let heading = gtk4::Label::builder()
+                .label(tr(section.kind.label_key()))
+                .xalign(0.0)
+                .css_classes(["dim-label", "section-heading"])
+                .build();
+            let count_badge = gtk4::Label::builder()
+                .label(section.rows.len().to_string())
+                .valign(gtk4::Align::Center)
+                .css_classes(["dim-label", "section-count"])
+                .build();
+            header.append(&heading);
+            header.append(&count_badge);
+            section_box.append(&header);
 
-            let prefix = build_profile_prefix(state);
-            prefix.set_valign(gtk4::Align::Center);
-            row.append(&prefix);
-
-            let text_box = gtk4::Box::builder()
+            let section_card = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
-                .spacing(tokens::SPACE_2)
                 .hexpand(true)
-                .valign(gtk4::Align::Center)
+                .css_classes(["card"])
                 .build();
-            let title = gtk4::Label::builder()
-                .label(&profile.name)
-                .xalign(0.0)
-                .ellipsize(gtk4::pango::EllipsizeMode::End)
-                .css_classes(["heading"])
-                .build();
-            let subtitle = gtk4::Label::builder()
-                .label(profile_subtitle(profile, session))
-                .xalign(0.0)
-                .ellipsize(gtk4::pango::EllipsizeMode::End)
-                .css_classes(["dim-label", "caption"])
-                .build();
-            text_box.append(&title);
-            text_box.append(&subtitle);
-            row.append(&text_box);
 
-            let actions = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Horizontal)
-                .valign(gtk4::Align::Center)
-                .css_classes(["linked", "profile-actions"])
-                .build();
-            let action = profile_action(state);
-            let action_btn = gtk4::Button::builder()
-                .label(action.label())
-                .tooltip_text(action.tooltip())
-                .build();
-            match action {
-                ProfileAction::Connect => action_btn.add_css_class("suggested-action"),
-                ProfileAction::Disconnect | ProfileAction::Disconnecting => {
-                    action_btn.add_css_class("destructive-action");
+            for (index, (profile, session)) in section.rows.into_iter().enumerate() {
+                if index > 0 {
+                    section_card.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
                 }
-                ProfileAction::Connecting => {}
-            }
-            if action == ProfileAction::Disconnecting {
-                action_btn.set_sensitive(false);
-            } else if let Some(session_id) = session
-                .filter(|s| s.state.is_active())
-                .map(|s| s.session_id)
-            {
-                let cb = Rc::clone(&self.callbacks.on_disconnect_session);
-                action_btn.connect_clicked(move |_| cb(session_id));
-            } else {
-                let cb = Rc::clone(&self.callbacks.on_connect_profile);
-                action_btn.connect_clicked(move |_| cb(pid));
-            }
-            actions.append(&action_btn);
 
-            let menu_btn = self.build_profile_row_menu(pid, profile.policy.auto_connect_on_startup);
-            menu_btn.remove_css_class("flat");
-            actions.append(&menu_btn);
-            if connected {
-                let (icon, tooltip) = if expanded {
-                    ("pan-up-symbolic", "hide-details")
-                } else {
-                    ("pan-down-symbolic", "show-details")
-                };
-                let tooltip = tr(tooltip);
-                let details_btn = gtk4::Button::builder()
-                    .icon_name(icon)
-                    .tooltip_text(&tooltip)
+                let pid = profile.id;
+                let state = session.map(|s| s.state);
+                let connected = state == Some(ConnectionState::Connected);
+                let expanded = connected && expanded_id == Some(pid);
+
+                let item = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .spacing(tokens::SPACE_8)
+                    .margin_top(tokens::SPACE_10)
+                    .margin_bottom(tokens::SPACE_10)
+                    .margin_start(tokens::SPACE_12)
+                    .margin_end(tokens::SPACE_12)
                     .build();
-                details_btn.update_property(&[gtk4::accessible::Property::Label(&tooltip)]);
-                details_btn.update_state(&[gtk4::accessible::State::Expanded(Some(expanded))]);
-                let cb = Rc::clone(&self.callbacks.on_toggle_details);
-                details_btn.connect_clicked(move |_| cb(pid));
-                actions.append(&details_btn);
-            }
-            row.append(&actions);
-            item.append(&row);
+                let row = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .spacing(tokens::SPACE_10)
+                    .build();
 
-            if expanded {
-                let (details_box, widgets) = self.build_details(pid);
-                item.append(&details_box);
-                new_details = Some(widgets);
-            }
+                let prefix = build_profile_prefix(state);
+                prefix.set_valign(gtk4::Align::Center);
+                row.append(&prefix);
 
-            self.profiles_list.append(&item);
-            if expanded && previously_expanded != Some(pid) {
-                if let Some(viewport) = self.profiles_list.parent().and_downcast::<gtk4::Viewport>()
-                {
-                    viewport.scroll_to(&item, None);
+                let text_box = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .spacing(tokens::SPACE_2)
+                    .hexpand(true)
+                    .valign(gtk4::Align::Center)
+                    .build();
+                let title = gtk4::Label::builder()
+                    .label(&profile.name)
+                    .xalign(0.0)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .css_classes(["heading"])
+                    .build();
+                let subtitle = gtk4::Label::builder()
+                    .label(profile_subtitle(profile, session))
+                    .xalign(0.0)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .css_classes(["dim-label", "caption"])
+                    .build();
+                text_box.append(&title);
+                text_box.append(&subtitle);
+                row.append(&text_box);
+
+                let actions = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .valign(gtk4::Align::Center)
+                    .css_classes(["linked", "profile-actions"])
+                    .build();
+                let action = profile_action(state);
+                let action_btn = gtk4::Button::builder()
+                    .label(action.label())
+                    .tooltip_text(action.tooltip())
+                    .build();
+                match action {
+                    ProfileAction::Connect => action_btn.add_css_class("suggested-action"),
+                    ProfileAction::Disconnect | ProfileAction::Disconnecting => {
+                        action_btn.add_css_class("destructive-action");
+                    }
+                    ProfileAction::Connecting => {}
                 }
+                if action == ProfileAction::Disconnecting {
+                    action_btn.set_sensitive(false);
+                } else if let Some(session_id) = session
+                    .filter(|s| s.state.is_active())
+                    .map(|s| s.session_id)
+                {
+                    let cb = Rc::clone(&self.callbacks.on_disconnect_session);
+                    action_btn.connect_clicked(move |_| cb(session_id));
+                } else {
+                    let cb = Rc::clone(&self.callbacks.on_connect_profile);
+                    action_btn.connect_clicked(move |_| cb(pid));
+                }
+                actions.append(&action_btn);
+
+                let menu_btn = self.build_profile_row_menu(
+                    pid,
+                    profile.pinned,
+                    profile.policy.auto_connect_on_startup,
+                );
+                menu_btn.remove_css_class("flat");
+                actions.append(&menu_btn);
+                if connected {
+                    let (icon, tooltip) = if expanded {
+                        ("pan-up-symbolic", "hide-details")
+                    } else {
+                        ("pan-down-symbolic", "show-details")
+                    };
+                    let tooltip = tr(tooltip);
+                    let details_btn = gtk4::Button::builder()
+                        .icon_name(icon)
+                        .tooltip_text(&tooltip)
+                        .build();
+                    details_btn.update_property(&[gtk4::accessible::Property::Label(&tooltip)]);
+                    details_btn.update_state(&[gtk4::accessible::State::Expanded(Some(expanded))]);
+                    let cb = Rc::clone(&self.callbacks.on_toggle_details);
+                    details_btn.connect_clicked(move |_| cb(pid));
+                    actions.append(&details_btn);
+                }
+                row.append(&actions);
+                item.append(&row);
+
+                if expanded {
+                    let (details_box, widgets) = self.build_details(pid);
+                    item.append(&details_box);
+                    new_details = Some(widgets);
+                    if previously_expanded != Some(pid) {
+                        scroll_target = Some(item.clone());
+                    }
+                }
+
+                section_card.append(&item);
+            }
+
+            section_box.append(&section_card);
+            self.profiles_list.append(&section_box);
+        }
+        if let Some(target) = scroll_target {
+            if let Some(viewport) = self.profiles_list.parent().and_downcast::<gtk4::Viewport>() {
+                viewport.scroll_to(&target, None);
             }
         }
         self.details.replace(new_details);
     }
 
-    fn build_profile_row_menu(&self, pid: Uuid, auto_connect: bool) -> gtk4::MenuButton {
+    fn build_profile_row_menu(
+        &self,
+        pid: Uuid,
+        pinned: bool,
+        auto_connect: bool,
+    ) -> gtk4::MenuButton {
         let (popover, vbox) = menu::menu_popover();
 
+        let pin_btn = menu::menu_toggle_item(&tr("pin"), pinned);
         let auto_connect_btn = menu::menu_toggle_item(&tr("auto-connect"), auto_connect);
         let edit_btn = menu::menu_item_button(&tr("edit"), false);
         let dup_btn = menu::menu_item_button(&tr("duplicate"), false);
         let del_btn = menu::menu_item_button(&tr("delete"), true);
 
+        {
+            let pop = popover.downgrade();
+            let cb = Rc::clone(&self.callbacks.on_toggle_pin);
+            pin_btn.connect_clicked(move |_| {
+                if let Some(pop) = pop.upgrade() {
+                    pop.popdown();
+                }
+                cb(pid);
+            });
+        }
         {
             let pop = popover.downgrade();
             let cb = Rc::clone(&self.callbacks.on_toggle_auto_connect);
@@ -429,6 +552,7 @@ impl MainPage {
             });
         }
 
+        vbox.append(&pin_btn);
         vbox.append(&auto_connect_btn);
         vbox.append(&edit_btn);
         vbox.append(&dup_btn);
@@ -811,5 +935,110 @@ mod tests {
             profile_prefix_kind(Some(ConnectionState::Connected)),
             ProfilePrefix::Check
         );
+    }
+
+    #[test]
+    fn partition_profiles_groups_connected_pinned_recent_and_sorts_recency() {
+        let mut p_conn_pinned = VpnProfile::new_manual("Zebra".into(), Default::default());
+        p_conn_pinned.pinned = true;
+        let p_conn_other = VpnProfile::new_manual("Alpha".into(), Default::default());
+
+        let mut p_pinned_connecting = VpnProfile::new_manual("Beta".into(), Default::default());
+        p_pinned_connecting.pinned = true;
+        let mut p_pinned_idle = VpnProfile::new_manual("Gamma".into(), Default::default());
+        p_pinned_idle.pinned = true;
+
+        let mut p_recent_old = VpnProfile::new_manual("Delta".into(), Default::default());
+        p_recent_old.last_connected_at = Some(100);
+        let mut p_recent_new = VpnProfile::new_manual("Omega".into(), Default::default());
+        p_recent_new.last_connected_at = Some(200);
+        let p_never_b = VpnProfile::new_manual("Charlie".into(), Default::default());
+        let p_never_a = VpnProfile::new_manual("Bravo".into(), Default::default());
+
+        let sessions = BTreeMap::from([
+            (
+                1,
+                StatusSnapshot {
+                    session_id: 1,
+                    state: ConnectionState::Connected,
+                    profile_id: Some(p_conn_pinned.id.to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                2,
+                StatusSnapshot {
+                    session_id: 2,
+                    state: ConnectionState::Connected,
+                    profile_id: Some(p_conn_other.id.to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                3,
+                StatusSnapshot {
+                    session_id: 3,
+                    state: ConnectionState::Connecting,
+                    profile_id: Some(p_pinned_connecting.id.to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                4,
+                StatusSnapshot {
+                    session_id: 4,
+                    state: ConnectionState::Error,
+                    profile_id: Some(p_recent_old.id.to_string()),
+                    ..Default::default()
+                },
+            ),
+        ]);
+
+        let profiles = vec![
+            p_conn_pinned,
+            p_conn_other,
+            p_pinned_connecting,
+            p_pinned_idle,
+            p_recent_old,
+            p_recent_new,
+            p_never_b,
+            p_never_a,
+        ];
+        let sections = partition_profiles(&profiles, &sessions);
+        assert_eq!(sections.len(), 3);
+
+        assert_eq!(sections[0].kind, ProfileSectionKind::Connected);
+        let conn_names: Vec<&str> = sections[0]
+            .rows
+            .iter()
+            .map(|(p, _)| p.name.as_str())
+            .collect();
+        assert_eq!(conn_names, vec!["Alpha", "Zebra"]);
+
+        assert_eq!(sections[1].kind, ProfileSectionKind::Pinned);
+        let pin_names: Vec<&str> = sections[1]
+            .rows
+            .iter()
+            .map(|(p, _)| p.name.as_str())
+            .collect();
+        assert_eq!(pin_names, vec!["Beta", "Gamma"]);
+
+        assert_eq!(sections[2].kind, ProfileSectionKind::Recent);
+        let recent_names: Vec<&str> = sections[2]
+            .rows
+            .iter()
+            .map(|(p, _)| p.name.as_str())
+            .collect();
+        assert_eq!(recent_names, vec!["Omega", "Delta", "Bravo", "Charlie"]);
+    }
+
+    #[test]
+    fn partition_profiles_omits_empty_sections() {
+        let profiles = [VpnProfile::new_manual("Only".into(), Default::default())];
+        let sessions = BTreeMap::new();
+        let sections = partition_profiles(&profiles, &sessions);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].kind, ProfileSectionKind::Recent);
+        assert_eq!(sections[0].rows.len(), 1);
     }
 }

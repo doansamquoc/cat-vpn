@@ -435,6 +435,8 @@ pub fn import_ovpn_file(path: &Path) -> Result<(VpnProfile, String), OvpnError> 
             ..Default::default()
         }),
         policy: ConnectionPolicy::default(),
+        pinned: false,
+        last_connected_at: None,
         created_at: now,
         updated_at: now,
     };

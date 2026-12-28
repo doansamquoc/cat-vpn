@@ -1,4 +1,4 @@
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use crate::ui::tokens;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -19,10 +19,7 @@ const TIPS: [&str; 6] = [
 pub(super) struct DashboardStatus {
     pub widget: gtk4::Stack,
     tips: [gtk4::Label; TIPS.len()],
-    counts: [gtk4::Label; 2],
     last_tip: Cell<usize>,
-    count_slot: Cell<usize>,
-    connected_count: Cell<usize>,
     timer: RefCell<Option<glib::SourceId>>,
 }
 
@@ -44,24 +41,13 @@ impl DashboardStatus {
             widget.add_child(&label);
             label
         });
-        let counts = std::array::from_fn(|_| {
-            let label = gtk4::Label::builder()
-                .xalign(0.0)
-                .css_classes(["dim-label"])
-                .build();
-            widget.add_child(&label);
-            label
-        });
         let first_tip = glib::random_int_range(0, TIPS.len() as i32) as usize;
         widget.set_visible_child(&tips[first_tip]);
 
         let status = Rc::new(Self {
             widget,
             tips,
-            counts,
             last_tip: Cell::new(first_tip),
-            count_slot: Cell::new(0),
-            connected_count: Cell::new(0),
             timer: RefCell::default(),
         });
         let weak = Rc::downgrade(&status);
@@ -77,34 +63,6 @@ impl DashboardStatus {
             }
         });
         status
-    }
-
-    pub fn set_connected_count(self: &Rc<Self>, count: usize) {
-        if self.connected_count.replace(count) == count {
-            return;
-        }
-        if count == 0 {
-            self.show_next_tip();
-        } else {
-            // Switching count labels also animates changes such as 1 → 2.
-            let slot = 1 - self.count_slot.get();
-            self.count_slot.set(slot);
-            let label = &self.counts[slot];
-            label.set_text(&trf!("connected-count", count = count));
-            self.widget.set_visible_child(label);
-        }
-        self.restart_timer();
-    }
-
-    fn advance(&self) {
-        let count = &self.counts[self.count_slot.get()];
-        if self.connected_count.get() > 0
-            && self.widget.visible_child().as_ref() != Some(count.upcast_ref())
-        {
-            self.widget.set_visible_child(count);
-        } else {
-            self.show_next_tip();
-        }
     }
 
     fn show_next_tip(&self) {
@@ -125,7 +83,7 @@ impl DashboardStatus {
                 let Some(status) = weak.upgrade() else {
                     return glib::ControlFlow::Break;
                 };
-                status.advance();
+                status.show_next_tip();
                 glib::ControlFlow::Continue
             },
         )));

@@ -460,6 +460,26 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
         st.store.save_profile(&profile).unwrap();
         st.profiles.extend([backup, profile]);
     }
+    ctrl.toggle_pin(backup_id);
+    assert!(
+        ctrl.state
+            .borrow()
+            .store
+            .get_profile(backup_id)
+            .unwrap()
+            .pinned
+    );
+    ctrl.toggle_pin(backup_id);
+    assert!(
+        !ctrl
+            .state
+            .borrow()
+            .store
+            .get_profile(backup_id)
+            .unwrap()
+            .pinned
+    );
+
     ctrl.toggle_auto_connect(profile_id);
     assert!(
         ctrl.state
@@ -504,16 +524,42 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
             })
             .unwrap()
     };
+    let section_headers = || {
+        tracked_widgets(ctrl.view().main_page.page.upcast_ref())
+            .into_iter()
+            .filter_map(|widget| {
+                let label = widget.upgrade()?.downcast::<gtk4::Label>().ok()?;
+                label
+                    .has_css_class("section-heading")
+                    .then(|| label.text().to_string())
+            })
+            .collect::<Vec<_>>()
+    };
+    let section_counts = || {
+        tracked_widgets(ctrl.view().main_page.page.upcast_ref())
+            .into_iter()
+            .filter_map(|widget| {
+                let label = widget.upgrade()?.downcast::<gtk4::Label>().ok()?;
+                label
+                    .has_css_class("section-count")
+                    .then(|| label.text().to_string())
+            })
+            .collect::<Vec<_>>()
+    };
     for theme in [ThemePreference::Light, ThemePreference::Dark] {
         apply_theme(theme, None);
         ctrl.apply_sessions(Vec::new(), false);
         assert!(header_text().ends_with('.'));
+        assert_eq!(section_headers(), vec!["Recent"]);
+        assert_eq!(section_counts(), vec!["2"]);
         let actions = profile_actions();
         assert!(actions.has_css_class("linked"));
         assert!(actions.last_child().unwrap().is::<gtk4::MenuButton>());
 
         ctrl.apply_sessions(vec![connected.clone()], false);
-        assert_eq!(header_text(), "1 connected");
+        assert!(header_text().ends_with('.'));
+        assert_eq!(section_headers(), vec!["Connected", "Recent"]);
+        assert_eq!(section_counts(), vec!["1", "1"]);
         assert_eq!(ctrl.state.borrow().expanded_profile_id, Some(profile_id));
         // The connected Office profile now comes before the saved Backup profile.
         for (before, after) in [
@@ -541,14 +587,19 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
         ..Default::default()
     };
     ctrl.apply_sessions(vec![connected.clone(), backup.clone()], false);
-    assert_eq!(header_text(), "1 connected");
+    assert!(header_text().ends_with('.'));
+    assert_eq!(section_headers(), vec!["Connected", "Recent"]);
+    assert_eq!(section_counts(), vec!["1", "1"]);
     backup.state = ConnectionState::Connected;
     ctrl.apply_sessions(vec![connected, backup.clone()], false);
-    assert_eq!(header_text(), "2 connected");
+    assert!(header_text().ends_with('.'));
+    assert_eq!(section_headers(), vec!["Connected"]);
+    assert_eq!(section_counts(), vec!["2"]);
     assert_eq!(ctrl.state.borrow().expanded_profile_id, Some(backup_id));
     assert_eq!(ctrl.state.borrow().status, backup);
 
-    let wait_for_header_change = |previous| {
+    let initial_tip = header_text();
+    let wait_for_header_change = |previous: &str| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
         loop {
             settle();
@@ -562,9 +613,9 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
             );
         }
     };
-    let tip = wait_for_header_change("2 connected");
-    assert!(tip.ends_with('.'));
-    assert_eq!(wait_for_header_change(tip.as_str()), "2 connected");
+    let next_tip = wait_for_header_change(initial_tip.as_str());
+    assert!(next_tip.ends_with('.'));
+    assert_ne!(next_tip, initial_tip);
 
     ctrl.state
         .borrow_mut()
@@ -573,20 +624,26 @@ fn tray_releases_windows_preserves_session_and_protects_input() {
     ctrl.refresh_ui();
     settle();
     let row_actions = profile_actions();
-    let card = row_actions
+    let scroll_win = row_actions
         .ancestor(gtk4::ScrolledWindow::static_type())
         .unwrap()
         .downcast::<gtk4::ScrolledWindow>()
         .unwrap();
-    assert!(card.has_css_class("card"));
+    assert!(!scroll_win.has_css_class("card"));
+    let section_card = tracked_widgets(scroll_win.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.upgrade())
+        .find(|w| w.has_css_class("card"))
+        .expect("expected section card inside scrolled window");
+    assert!(section_card.has_css_class("card"));
     let page = &ctrl.view().main_page.page;
-    let card_bounds = card.compute_bounds(page).unwrap();
+    let card_bounds = scroll_win.compute_bounds(page).unwrap();
     let row_y = row_actions.compute_bounds(page).unwrap().y();
-    let scroll = card.vadjustment();
+    let scroll = scroll_win.vadjustment();
     assert!(scroll.upper() > scroll.page_size());
     scroll.set_value(scroll.upper() - scroll.page_size());
     settle();
-    assert_eq!(card.compute_bounds(page).unwrap(), card_bounds);
+    assert_eq!(scroll_win.compute_bounds(page).unwrap(), card_bounds);
     assert!(row_actions.compute_bounds(page).unwrap().y() < row_y);
 
     ctrl.quit_app();
@@ -807,4 +864,47 @@ fn profile_requires_keyring_detects_wireguard_and_keyed_openvpn_profiles() {
         }),
     );
     assert!(profile_requires_keyring(&ike_cert));
+}
+
+#[test]
+fn ordered_tray_profile_items_follow_connected_pinned_recent_order() {
+    let conn = VpnProfile::new_manual("Work".into(), Default::default());
+    let mut pinned = VpnProfile::new_manual("Home".into(), Default::default());
+    pinned.pinned = true;
+    let mut recent = VpnProfile::new_manual("Zeta".into(), Default::default());
+    recent.last_connected_at = Some(500);
+    let never = VpnProfile::new_manual("Alpha".into(), Default::default());
+
+    let sessions = BTreeMap::from([
+        (
+            1,
+            StatusSnapshot {
+                session_id: 1,
+                state: ConnectionState::Connected,
+                profile_id: Some(conn.id.to_string()),
+                ..Default::default()
+            },
+        ),
+        (
+            2,
+            StatusSnapshot {
+                session_id: 2,
+                state: ConnectionState::Connecting,
+                profile_id: Some(pinned.id.to_string()),
+                ..Default::default()
+            },
+        ),
+    ]);
+
+    let items = ordered_tray_profile_items(&[never, recent, pinned, conn], &sessions);
+    let summary: Vec<(&str, bool)> = items.iter().map(|i| (i.name.as_str(), i.active)).collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("Work", true),
+            ("Home", true),
+            ("Zeta", false),
+            ("Alpha", false),
+        ]
+    );
 }
