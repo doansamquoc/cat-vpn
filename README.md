@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 ![Latest Release](https://img.shields.io/github/v/release/doansamquoc/cat-vpn?include_prereleases&label=Latest%20Release)
 ![Downloads](https://img.shields.io/github/downloads/doansamquoc/cat-vpn/total?label=Downloads)
-[![Build Status](https://github.com/doansamquoc/cat-vpn/actions/workflows/build-deb.yml/badge.svg)](https://github.com/doansamquoc/cat-vpn/actions)
+[![Build Status](https://github.com/doansamquoc/cat-vpn/actions/workflows/build-packages.yml/badge.svg)](https://github.com/doansamquoc/cat-vpn/actions)
 ![GitHub Stars](https://img.shields.io/github/stars/doansamquoc/cat-vpn?style=social)
 
 Cat VPN is a lightweight graphical VPN connection manager for Linux. It provides a convenient desktop interface for connecting to VPN profiles and managing VPN engines without using the terminal for everyday operations. Built with Rust and GTK4, it supports OpenVPN, WireGuard, and IKEv2/IPsec, including browser-based AWS Client VPN authentication.

@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Per-session desktop notifications naming the specific VPN profile on connect, disconnect, and error transitions (`a010dcb`).
 
 ### Changed
+- Renamed `.github/workflows/build-deb.yml` to `.github/workflows/build-packages.yml` and updated `publish-release` to attach release notes extracted from `CHANGELOG.md` (with fallback to `[Unreleased]` or GitHub auto-generated notes).
 - Simplified the dashboard header bar to show rotating tips only, moving the connected VPN count to the **Connected** section label (`b5ebb61`).
 - Moved **Auto-connect on Startup** directly onto individual profiles and removed legacy single-profile selection state (`f84b8c7`).
 

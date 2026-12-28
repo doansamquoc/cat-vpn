@@ -217,11 +217,86 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+          persist-credentials: false
+
       - name: Download package artifacts
         uses: actions/download-artifact@v7
         with:
           path: dist/
           merge-multiple: true
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          extract_section() {
+            local heading="$1"
+            awk -v target="$heading" '
+              BEGIN { in_section = 0 }
+              /^## \[/ {
+                if (in_section) exit
+                if (index($0, "## [" target "]") == 1) {
+                  in_section = 1
+                  next
+                }
+              }
+              /^\[[^]]+\]:[[:space:]]+https?:\/\// {
+                if (in_section) exit
+              }
+              in_section { print }
+            ' CHANGELOG.md | awk '
+              { lines[NR] = $0 }
+              END {
+                start = 1
+                while (start <= NR && lines[start] ~ /^[[:space:]]*$/) start++
+                end = NR
+                while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
+                for (i = start; i <= end; i++) print lines[i]
+              }
+            '
+          }
+
+          extract_compare_url() {
+            local label="$1"
+            awk -v target="[${label}]:" '
+              index($0, target) == 1 {
+                sub(/^[^:]+:[[:space:]]*/, "")
+                print
+                exit
+              }
+            ' CHANGELOG.md
+          }
+
+          : > release-notes.md
+          if [ -f CHANGELOG.md ]; then
+            NOTES="$(extract_section "$VERSION")"
+            COMPARE_URL="$(extract_compare_url "$VERSION")"
+            if [ -z "$NOTES" ] && [ "$RELEASE_TAG" != "$VERSION" ]; then
+              NOTES="$(extract_section "$RELEASE_TAG")"
+              COMPARE_URL="$(extract_compare_url "$RELEASE_TAG")"
+            fi
+            if [ -z "$NOTES" ]; then
+              NOTES="$(extract_section "Unreleased")"
+            fi
+            if [ -n "$NOTES" ]; then
+              printf '%s\n' "$NOTES" > release-notes.md
+              if [ -n "$COMPARE_URL" ]; then
+                printf '\n**Full Changelog**: %s\n' "$COMPARE_URL" >> release-notes.md
+              fi
+            fi
+          fi
+
+          if [ -s release-notes.md ]; then
+            echo "Extracted release notes from CHANGELOG.md:"
+            cat release-notes.md
+          else
+            echo "No matching CHANGELOG.md section found; will fall back to GitHub auto-generated notes."
+          fi
 
       - name: Generate combined checksums and publish GitHub Release
         env:
@@ -245,9 +320,13 @@ jobs:
             if [[ "$RELEASE_TAG" == *-* ]]; then
               EXTRA_ARGS+=(--prerelease)
             fi
+            if [ -s ../release-notes.md ]; then
+              EXTRA_ARGS+=(--notes-file ../release-notes.md)
+            else
+              EXTRA_ARGS+=(--generate-notes)
+            fi
             gh release create "$RELEASE_TAG" *.deb *.rpm *.pkg.tar.zst SHA256SUMS.txt \
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_TAG" \
-              --generate-notes \
               "${EXTRA_ARGS[@]}"
           fi
