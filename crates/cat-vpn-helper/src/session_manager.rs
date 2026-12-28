@@ -4,8 +4,8 @@ use crate::backend::{
 };
 use crate::dns_manager::{ensure_run_dir, write_private_file, DnsManager};
 use cat_vpn_core::{
-    AuthPromptRequest, ConnectPayload, ConnectRequest, ConnectionState, LogEntry, StatusSnapshot,
-    VpnProtocol,
+    is_full_tunnel_ikev2, AuthPromptRequest, ConnectPayload, ConnectRequest, ConnectionState,
+    LogEntry, StatusSnapshot, VpnProtocol,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -925,6 +925,7 @@ fn request_is_full_tunnel(request: &ConnectRequest) -> bool {
             .allowed_ips
             .iter()
             .any(|cidr| matches!(cidr.trim(), "0.0.0.0/0" | "::/0")),
+        ConnectPayload::IkeV2 { config } => is_full_tunnel_ikev2(config),
     }
 }
 
@@ -1166,6 +1167,13 @@ mod tests {
                 config: WireGuardConfig {
                     allowed_ips: vec!["10.0.0.0/8".into()],
                     ..WireGuardConfig::default()
+                },
+            },
+            VpnProtocol::IkeV2 => ConnectPayload::IkeV2 {
+                config: cat_vpn_core::IkeV2Config {
+                    remote_host: "ike.test".into(),
+                    remote_subnets: vec!["10.88.0.0/24".into()],
+                    ..cat_vpn_core::IkeV2Config::default()
                 },
             },
         };
@@ -1410,6 +1418,47 @@ mod tests {
         assert!(entry.meta.as_ref().unwrap().request.secrets.is_empty());
         drop(sessions);
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn enforces_full_tunnel_conflict_between_ikev2_and_wireguard() {
+        let dir = temp_state_dir("ikev2_conflict");
+        let ike_mock = MockBackend::new(VpnProtocol::IkeV2);
+        let wg_mock = MockBackend::new(VpnProtocol::WireGuard);
+        let mut reg = BackendRegistry::new();
+        reg.register(Arc::clone(&ike_mock) as Arc<dyn DynVpnBackend>);
+        reg.register(Arc::clone(&wg_mock) as Arc<dyn DynVpnBackend>);
+        let mgr = SessionManager::new_for_test(
+            Arc::new(reg),
+            Arc::new(DnsManager::new_with_dir(dir.clone())),
+            dir.join("state.json"),
+            20,
+        );
+
+        let mut ike_full = make_req_for("ike1", VpnProtocol::IkeV2, false);
+        ike_full.payload = ConnectPayload::IkeV2 {
+            config: cat_vpn_core::IkeV2Config {
+                remote_host: "vpn.corp.test".into(),
+                remote_subnets: vec!["0.0.0.0/0".into()],
+                ..Default::default()
+            },
+        };
+        mgr.connect(ike_full).await.unwrap();
+
+        let wg_split = make_req_for("wg_split", VpnProtocol::WireGuard, false);
+        mgr.connect(wg_split).await.unwrap();
+        assert_eq!(mgr.get_sessions().await.len(), 2);
+
+        let mut wg_full = make_req_for("wg_full", VpnProtocol::WireGuard, false);
+        wg_full.payload = ConnectPayload::WireGuard {
+            config: WireGuardConfig {
+                allowed_ips: vec!["0.0.0.0/0".into()],
+                ..Default::default()
+            },
+        };
+        let err = mgr.connect(wg_full).await.unwrap_err();
+        assert!(matches!(err, BackendError::FatalConfig(_)));
         let _ = fs::remove_dir_all(dir);
     }
 }

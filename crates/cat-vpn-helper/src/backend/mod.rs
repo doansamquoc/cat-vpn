@@ -1,6 +1,8 @@
 pub mod aws_saml;
+pub mod ikev2;
 pub mod mgmt_protocol;
 pub mod openvpn;
+pub mod vici;
 pub mod wireguard;
 
 use crate::dns_manager::DnsManager;
@@ -134,6 +136,7 @@ impl BackendRegistry {
             let backend: Arc<dyn DynVpnBackend> = match protocol {
                 VpnProtocol::OpenVpn => Arc::new(openvpn::OpenVpnBackend::new()),
                 VpnProtocol::WireGuard => Arc::new(wireguard::WireGuardBackend::new()),
+                VpnProtocol::IkeV2 => Arc::new(ikev2::IkeV2Backend::new()),
             };
             registry.register(backend);
         }
