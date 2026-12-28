@@ -4,8 +4,16 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*', '[0-9].*' ]
+    paths-ignore:
+      - 'website/**'
+      - 'assets/screenshots/**'
+      - '.github/workflows/deploy-pages.yml'
   pull_request:
     branches: [ main ]
+    paths-ignore:
+      - 'website/**'
+      - 'assets/screenshots/**'
+      - '.github/workflows/deploy-pages.yml'
   release:
     types: [created]
   workflow_dispatch:

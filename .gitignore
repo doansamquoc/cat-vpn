@@ -1,5 +1,6 @@
 /target
 /dist
 /logs
+/website/_site
 *.deb
 .DS_Store

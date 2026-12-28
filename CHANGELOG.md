@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - GUI manual/edit IKEv2 profile form, desktop keyring secret storage, English/Vietnamese localization, and updated Debian package metadata (`6790b90`, `41e1e86`).
 - Instant UI language switching without restarting the application (`bb018dc`).
 - Per-session desktop notifications naming the specific VPN profile on connect, disconnect, and error transitions (`a010dcb`).
+- Bilingual (English and Vietnamese) GitHub Pages landing page under `website/` with Light/Dark themes, interactive protocol showcase, live GitHub Releases package downloads, and automated deployment via `.github/workflows/deploy-pages.yml`.
 
 ### Changed
 - Renamed `.github/workflows/build-deb.yml` to `.github/workflows/build-packages.yml` and updated `publish-release` to attach release notes extracted from `CHANGELOG.md` (with fallback to `[Unreleased]` or GitHub auto-generated notes).
