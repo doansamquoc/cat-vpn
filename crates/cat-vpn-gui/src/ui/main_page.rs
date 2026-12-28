@@ -3,7 +3,9 @@ use crate::traffic_history::TrafficHistory;
 use crate::ui::dashboard_status::DashboardStatus;
 use crate::ui::traffic_chart::TrafficChart;
 use crate::ui::{menu, tokens};
-use cat_vpn_core::{AuthMode, ConnectionState, ProtocolConfig, StatusSnapshot, VpnProfile};
+use cat_vpn_core::{
+    AuthMode, ConnectionState, IkeV2AuthMode, ProtocolConfig, StatusSnapshot, VpnProfile,
+};
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -631,6 +633,21 @@ fn profile_subtitle(profile: &VpnProfile, session: Option<&StatusSnapshot>) -> S
                 .cloned()
                 .unwrap_or_else(|| tr("unassigned"));
             format!("{protocol} • {endpoint} • {address}")
+        }
+        ProtocolConfig::IkeV2(ike) => {
+            let remote = ike.remote_host.trim();
+            let host = if remote.is_empty() {
+                tr("custom-remote")
+            } else {
+                remote.to_owned()
+            };
+            let auth = tr(match ike.auth_mode {
+                IkeV2AuthMode::EapMschapv2 => "ikev2-auth-eap-mschapv2-short",
+                IkeV2AuthMode::Psk => "ikev2-auth-psk-short",
+                IkeV2AuthMode::Certificate => "ikev2-auth-certificate-short",
+                IkeV2AuthMode::EapTls => "ikev2-auth-eap-tls-short",
+            });
+            format!("{protocol} • {host} • {auth}")
         }
     };
     let Some(session) = session else {

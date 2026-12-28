@@ -199,5 +199,15 @@ fn validation_message(error: ValidationError) -> String {
         ValidationError::InvalidWgAllowedIp(value) => {
             return trf!("validation-invalid-wg-allowed-ip", value = value);
         }
+        ValidationError::InvalidIkeV2Subnet(value) => {
+            return trf!("validation-invalid-ikev2-subnet", value = value);
+        }
+        ValidationError::InvalidIkeV2Dns(value) => {
+            return trf!("validation-invalid-ikev2-dns", value = value);
+        }
+        ValidationError::InvalidIkeV2Identity => "validation-invalid-ikev2-identity",
+        ValidationError::InvalidIkeV2Proposals => "validation-invalid-ikev2-proposals",
+        ValidationError::MissingIkeV2Username => "validation-missing-ikev2-username",
+        ValidationError::MissingIkeV2Psk => "validation-missing-ikev2-psk",
     })
 }

@@ -539,7 +539,7 @@ impl OpenVpnForm {
     }
 }
 
-fn create_file_picker_row(
+pub(super) fn create_file_picker_row(
     window: &gtk4::ApplicationWindow,
     title: &str,
     target: Rc<RefCell<Option<String>>>,

@@ -749,4 +749,25 @@ fn profile_requires_keyring_detects_wireguard_and_keyed_openvpn_profiles() {
         }),
     );
     assert!(profile_requires_keyring(&ovpn_imported_placeholder));
+
+    let ike_eap = VpnProfile::new_manual_config(
+        "IKE EAP".into(),
+        cat_vpn_core::ProtocolConfig::IkeV2(cat_vpn_core::IkeV2Config {
+            remote_host: "vpn.corp.test".into(),
+            auth_mode: cat_vpn_core::IkeV2AuthMode::EapMschapv2,
+            ..Default::default()
+        }),
+    );
+    assert!(!profile_requires_keyring(&ike_eap));
+
+    let ike_cert = VpnProfile::new_manual_config(
+        "IKE Cert".into(),
+        cat_vpn_core::ProtocolConfig::IkeV2(cat_vpn_core::IkeV2Config {
+            remote_host: "vpn.corp.test".into(),
+            auth_mode: cat_vpn_core::IkeV2AuthMode::Certificate,
+            has_client_key: true,
+            ..Default::default()
+        }),
+    );
+    assert!(profile_requires_keyring(&ike_cert));
 }

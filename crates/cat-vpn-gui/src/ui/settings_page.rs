@@ -243,6 +243,7 @@ impl SettingsPage {
                     let description = match eid.as_str() {
                         "openvpn" => tr("engine-openvpn-description"),
                         "wireguard" => tr("engine-wireguard-description"),
+                        "ikev2" => tr("engine-ikev2-description"),
                         _ => eng.manifest.description.clone(),
                     };
                     trf!("engine-not-installed", description = description)

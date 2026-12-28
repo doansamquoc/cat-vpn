@@ -8,7 +8,8 @@ use crate::global_menu::{GlobalMenuCommand, GlobalMenuHandle};
 use crate::i18n::{self, tr, trf};
 use crate::secrets::{
     copy_profile_secrets, delete_all_profile_secrets, load_profile_secrets, store_profile_secrets,
-    store_secret, SecretError, KIND_KEY_PASSPHRASE, KIND_PASSWORD,
+    store_secret, SecretError, KIND_IKEV2_KEY_PASSPHRASE, KIND_IKEV2_PASSWORD, KIND_IKEV2_PSK,
+    KIND_KEY_PASSPHRASE, KIND_PASSWORD,
 };
 use crate::traffic_history::TrafficHistory;
 use crate::tray::{CatTray, TrayCommand, TrayProfileItem};
@@ -23,8 +24,8 @@ use crate::ui::settings_page::{apply_theme, EngineActionCallbacks, SettingsPage}
 use cat_vpn_core::{
     extract_profile_openvpn_secrets, import_profile_file, now_epoch_secs,
     ovpn_has_keyring_placeholders, validate_auth_url, AppSettings, AuthMode, AuthPromptKind,
-    AuthPromptRequest, ConnectRequest, ConnectionState, EngineStatusInfo, LogEntry, ProfileSource,
-    ProfileStore, StatusSnapshot, VpnProfile, VpnProtocol,
+    AuthPromptRequest, ConnectRequest, ConnectionState, EngineStatusInfo, IkeV2AuthMode, LogEntry,
+    ProfileSource, ProfileStore, StatusSnapshot, VpnProfile, VpnProtocol,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -1604,18 +1605,43 @@ impl MainController {
         secret: &str,
     ) {
         let mut pname = String::from("VPN");
-        if kind == AuthPromptKind::UserPass && !username.trim().is_empty() {
+        let mut protocol = VpnProtocol::OpenVpn;
+        let mut ikev2_auth_mode = IkeV2AuthMode::EapMschapv2;
+        {
             let mut st = self.state.borrow_mut();
+            let mut should_save = false;
+            let mut updated_clone = None;
             if let Some(p) = st.profiles.iter_mut().find(|p| p.id == pid) {
-                if let Some(ovpn) = p.openvpn_mut() {
-                    ovpn.username = Some(username.trim().to_string());
-                }
                 pname = p.name.clone();
-                let clone_p = p.clone();
+                protocol = p.protocol;
+                if let Some(ike) = p.ikev2() {
+                    ikev2_auth_mode = ike.auth_mode;
+                }
+                if kind == AuthPromptKind::UserPass && !username.trim().is_empty() {
+                    if let Some(ovpn) = p.openvpn_mut() {
+                        ovpn.username = Some(username.trim().to_string());
+                        should_save = true;
+                    } else if let Some(ike) = p.ikev2_mut() {
+                        ike.username = Some(username.trim().to_string());
+                        should_save = true;
+                    }
+                } else if kind == AuthPromptKind::PrivateKeyPassphrase
+                    && protocol == VpnProtocol::IkeV2
+                    && ikev2_auth_mode == IkeV2AuthMode::Psk
+                    && !secret.is_empty()
+                {
+                    if let Some(ike) = p.ikev2_mut() {
+                        ike.has_psk = true;
+                        should_save = true;
+                    }
+                }
+                if should_save {
+                    updated_clone = Some(p.clone());
+                }
+            }
+            if let Some(clone_p) = updated_clone {
                 let _ = st.store.save_profile(&clone_p);
             }
-        } else if let Some(p) = self.state.borrow().profiles.iter().find(|p| p.id == pid) {
-            pname = p.name.clone();
         }
 
         let mut secret_owned = secret.to_string();
@@ -1623,29 +1649,30 @@ impl MainController {
             secret_owned.zeroize();
             return;
         }
+        let (secret_kind, label) = match (protocol, kind) {
+            (VpnProtocol::IkeV2, AuthPromptKind::UserPass) => {
+                (KIND_IKEV2_PASSWORD, format!("Cat VPN: {pname}"))
+            }
+            (VpnProtocol::IkeV2, AuthPromptKind::PrivateKeyPassphrase)
+                if ikev2_auth_mode == IkeV2AuthMode::Psk =>
+            {
+                (KIND_IKEV2_PSK, format!("Cat VPN PSK: {pname}"))
+            }
+            (VpnProtocol::IkeV2, AuthPromptKind::PrivateKeyPassphrase) => {
+                (KIND_IKEV2_KEY_PASSPHRASE, format!("Cat VPN Key: {pname}"))
+            }
+            (_, AuthPromptKind::UserPass) => (KIND_PASSWORD, format!("Cat VPN: {pname}")),
+            (_, AuthPromptKind::PrivateKeyPassphrase) => {
+                (KIND_KEY_PASSPHRASE, format!("Cat VPN Key: {pname}"))
+            }
+            (_, AuthPromptKind::OtpChallenge) => {
+                secret_owned.zeroize();
+                return;
+            }
+        };
         let (tx, rx) = async_channel::bounded::<Result<(), SecretError>>(1);
         self.rt_handle.spawn(async move {
-            let res = match kind {
-                AuthPromptKind::UserPass => {
-                    store_secret(
-                        pid,
-                        KIND_PASSWORD,
-                        &format!("Cat VPN: {pname}"),
-                        &secret_owned,
-                    )
-                    .await
-                }
-                AuthPromptKind::PrivateKeyPassphrase => {
-                    store_secret(
-                        pid,
-                        KIND_KEY_PASSPHRASE,
-                        &format!("Cat VPN Key: {pname}"),
-                        &secret_owned,
-                    )
-                    .await
-                }
-                AuthPromptKind::OtpChallenge => Ok(()),
-            };
+            let res = store_secret(pid, secret_kind, &label, &secret_owned).await;
             secret_owned.zeroize();
             let _ = tx.send(res).await;
         });
@@ -1887,6 +1914,9 @@ fn profile_requires_keyring(profile: &VpnProfile) -> bool {
                     .as_deref()
                     .is_some_and(ovpn_has_keyring_placeholders)
         }),
+        VpnProtocol::IkeV2 => profile
+            .ikev2()
+            .is_some_and(|ike| ike.has_client_key || ike.auth_mode.needs_client_cert()),
     }
 }
 

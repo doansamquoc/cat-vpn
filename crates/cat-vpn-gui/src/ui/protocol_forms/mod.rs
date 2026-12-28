@@ -1,7 +1,9 @@
+pub mod ikev2_form;
 pub mod openvpn_form;
 pub mod wireguard_form;
 
 use cat_vpn_core::{ProfileSource, ProtocolConfig, VpnProfile, VpnProtocol};
+use ikev2_form::IkeV2Form;
 use libadwaita as adw;
 use openvpn_form::OpenVpnForm;
 use std::collections::HashMap;
@@ -35,6 +37,17 @@ impl ProtocolForm for WireGuardForm {
     }
 }
 
+impl ProtocolForm for IkeV2Form {
+    fn set_visible(&self, visible: bool) {
+        IkeV2Form::set_visible(self, visible);
+    }
+
+    fn read_config(&self, _base: &VpnProfile) -> (ProtocolConfig, HashMap<String, Option<String>>) {
+        let (config, secrets) = self.extract();
+        (ProtocolConfig::IkeV2(config), secrets)
+    }
+}
+
 pub fn build_protocol_form(
     protocol: VpnProtocol,
     window: &gtk4::ApplicationWindow,
@@ -58,6 +71,15 @@ pub fn build_protocol_form(
         VpnProtocol::WireGuard => Box::new(WireGuardForm::new(
             page,
             &profile.wireguard().cloned().unwrap_or_default(),
+            editing,
+            profile.id,
+            runtime,
+            on_error,
+        )),
+        VpnProtocol::IkeV2 => Box::new(IkeV2Form::new(
+            window,
+            page,
+            &profile.ikev2().cloned().unwrap_or_default(),
             editing,
             profile.id,
             runtime,
