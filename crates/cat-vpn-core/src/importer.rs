@@ -1,3 +1,4 @@
+use crate::ikev2::{parse_sswan, IkeV2Error};
 use crate::ovpn::{
     extract_profile_openvpn_secrets, import_ovpn_file, sanitize_for_helper, OvpnError,
 };
@@ -15,6 +16,10 @@ pub const SECRET_KEY_OVPN_TLS_KEY: &str = "ovpn_tls_key";
 pub const SECRET_KEY_OVPN_EXTRA_SECRETS: &str = "ovpn_extra_secrets";
 pub const SECRET_KEY_WG_PRIVATE: &str = "wg_private_key";
 pub const SECRET_KEY_WG_PRESHARED: &str = "wg_preshared_key";
+pub const SECRET_KEY_IKEV2_PASSWORD: &str = "ikev2_password";
+pub const SECRET_KEY_IKEV2_PSK: &str = "ikev2_psk";
+pub const SECRET_KEY_IKEV2_CLIENT_KEY: &str = "ikev2_client_key";
+pub const SECRET_KEY_IKEV2_KEY_PASSPHRASE: &str = "ikev2_key_passphrase";
 
 #[derive(Debug, Error)]
 pub enum ImportError {
@@ -24,6 +29,8 @@ pub enum ImportError {
     OpenVpn(#[from] OvpnError),
     #[error(transparent)]
     WireGuard(#[from] WireGuardError),
+    #[error(transparent)]
+    IkeV2(#[from] IkeV2Error),
     #[error("Unsupported profile format: {0}")]
     UnsupportedFormat(String),
 }
@@ -35,7 +42,7 @@ pub struct ImportedProfile {
     pub warnings: Vec<String>,
 }
 
-/// Detects VPN protocol format (`.ovpn` or WireGuard `.conf`) and imports the file.
+/// Detects VPN protocol format (`.ovpn`, WireGuard `.conf`, or strongSwan `.sswan`) and imports the file.
 pub fn import_profile_file(path: &Path) -> Result<ImportedProfile, ImportError> {
     let ext = path
         .extension()
@@ -46,9 +53,11 @@ pub fn import_profile_file(path: &Path) -> Result<ImportedProfile, ImportError> 
     let raw_preview = fs::read_to_string(path)?;
     let looks_wg = looks_like_wireguard(&raw_preview);
     let looks_ovpn = looks_like_openvpn(&raw_preview);
+    let looks_sswan = looks_like_sswan(&raw_preview);
 
     match ext.as_str() {
         "ovpn" => import_openvpn(path),
+        "sswan" => import_sswan(path, &raw_preview),
         "conf" => {
             if looks_wg {
                 import_wireguard(path, &raw_preview)
@@ -63,11 +72,13 @@ pub fn import_profile_file(path: &Path) -> Result<ImportedProfile, ImportError> 
         _ => {
             if looks_wg {
                 import_wireguard(path, &raw_preview)
+            } else if looks_sswan {
+                import_sswan(path, &raw_preview)
             } else if looks_ovpn {
                 import_openvpn(path)
             } else {
                 Err(ImportError::UnsupportedFormat(format!(
-                    "Unsupported file extension '.{ext}' (expected .ovpn or .conf)"
+                    "Unsupported file extension '.{ext}' (expected .ovpn, .conf, or .sswan)"
                 )))
             }
         }
@@ -130,6 +141,26 @@ fn import_wireguard(path: &Path, raw: &str) -> Result<ImportedProfile, ImportErr
     })
 }
 
+fn import_sswan(path: &Path, raw: &str) -> Result<ImportedProfile, ImportError> {
+    let parsed = parse_sswan(raw)?;
+    let default_name = parsed
+        .name
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "Imported IKEv2".to_string());
+
+    let profile = VpnProfile::new_imported(default_name, ProtocolConfig::IkeV2(parsed.config));
+    Ok(ImportedProfile {
+        profile,
+        secrets: parsed.secrets,
+        warnings: parsed.warnings,
+    })
+}
+
 fn looks_like_wireguard(content: &str) -> bool {
     let lower = content.to_ascii_lowercase();
     lower.contains("[interface]") && lower.contains("[peer]")
@@ -138,6 +169,11 @@ fn looks_like_wireguard(content: &str) -> bool {
 fn looks_like_openvpn(content: &str) -> bool {
     let lower = content.to_ascii_lowercase();
     lower.contains("remote ") || lower.contains("<ca>") || lower.contains("dev tun")
+}
+
+fn looks_like_sswan(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    trimmed.starts_with('{') && trimmed.contains("\"remote\"") && trimmed.contains("\"addr\"")
 }
 
 #[cfg(test)]
@@ -238,6 +274,35 @@ mod tests {
                 .get(SECRET_KEY_OVPN_TLS_KEY)
                 .map(String::as_str),
             Some("SECRET-TLS-KEY")
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn auto_detects_sswan_file_and_extracts_secrets() {
+        let dir = temp_dir("sswan");
+        let path = dir.join("office.sswan");
+        fs::write(
+            &path,
+            r#"{
+                "name": "Office IKEv2",
+                "type": "ikev2-eap",
+                "remote": { "addr": "vpn.office.test" },
+                "auth": { "user": "bob", "password": "secret-pw" }
+            }"#,
+        )
+        .unwrap();
+
+        let imported = import_profile_file(&path).unwrap();
+        assert_eq!(imported.profile.protocol, VpnProtocol::IkeV2);
+        assert_eq!(imported.profile.name, "Office IKEv2");
+        assert_eq!(
+            imported
+                .secrets
+                .get(SECRET_KEY_IKEV2_PASSWORD)
+                .map(String::as_str),
+            Some("secret-pw")
         );
 
         let _ = fs::remove_dir_all(dir);

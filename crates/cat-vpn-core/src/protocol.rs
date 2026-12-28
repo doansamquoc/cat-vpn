@@ -10,6 +10,7 @@ pub enum VpnProtocol {
     #[default]
     OpenVpn,
     WireGuard,
+    IkeV2,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ impl VpnProtocol {
         match self {
             Self::OpenVpn => "OpenVPN",
             Self::WireGuard => "WireGuard",
+            Self::IkeV2 => "IKEv2 / IPsec",
         }
     }
 
@@ -53,7 +55,7 @@ impl VpnProtocol {
     }
 
     pub fn all_supported() -> &'static [VpnProtocol] {
-        &[Self::OpenVpn, Self::WireGuard]
+        &[Self::OpenVpn, Self::WireGuard, Self::IkeV2]
     }
 
     pub fn capabilities(self) -> ProtocolCapabilities {
@@ -71,6 +73,14 @@ impl VpnProtocol {
                 import_extensions: &["conf"],
                 supports_manual_form: true,
                 supports_interactive_auth: false,
+                supports_traffic_stats: true,
+                implemented: true,
+            },
+            Self::IkeV2 => ProtocolCapabilities {
+                engine_id: "ikev2",
+                import_extensions: &["sswan"],
+                supports_manual_form: true,
+                supports_interactive_auth: true,
                 supports_traffic_stats: true,
                 implemented: true,
             },

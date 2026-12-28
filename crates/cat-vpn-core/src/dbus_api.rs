@@ -1,3 +1,4 @@
+use crate::ikev2::IkeV2Config;
 use crate::profile::{ConnectionPolicy, ProtocolConfig, VpnProfile};
 use crate::protocol::VpnProtocol;
 use crate::wireguard::WireGuardConfig;
@@ -88,6 +89,9 @@ pub enum ConnectPayload {
     WireGuard {
         config: WireGuardConfig,
     },
+    IkeV2 {
+        config: IkeV2Config,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +116,9 @@ impl ConnectRequest {
                 saved_username: cfg.username.clone().filter(|s| !s.trim().is_empty()),
             },
             ProtocolConfig::WireGuard(config) => ConnectPayload::WireGuard {
+                config: config.clone(),
+            },
+            ProtocolConfig::IkeV2(config) => ConnectPayload::IkeV2 {
                 config: config.clone(),
             },
         };

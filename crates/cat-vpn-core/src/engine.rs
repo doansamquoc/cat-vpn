@@ -125,6 +125,32 @@ fn engine_manifest(protocol: VpnProtocol) -> EngineManifest {
                 version_constraint: None,
             },
         },
+        VpnProtocol::IkeV2 => EngineManifest {
+            id: protocol.id().into(),
+            display_name: protocol.display_name().into(),
+            description:
+                "strongSwan IKEv2/IPsec engine using VICI and Linux XFRM interfaces (EAP-MSCHAPv2, PSK, Certificate, EAP-TLS)."
+                    .into(),
+            implemented: protocol.capabilities().implemented,
+            binaries: vec![
+                "/usr/sbin/charon-systemd".into(),
+                "/usr/bin/charon-systemd".into(),
+                "/usr/sbin/swanctl".into(),
+                "/usr/bin/swanctl".into(),
+            ],
+            source: PackageSource::SystemPackages {
+                apt: vec![
+                    "charon-systemd".into(),
+                    "strongswan-swanctl".into(),
+                    "libcharon-extauth-plugins".into(),
+                    "libcharon-extra-plugins".into(),
+                    "libstrongswan-extra-plugins".into(),
+                ],
+                dnf: vec!["strongswan".into()],
+                pacman: vec!["strongswan".into()],
+                version_constraint: None,
+            },
+        },
     }
 }
 
@@ -157,7 +183,28 @@ mod tests {
             wg.source.packages_for_distro(DistroKind::Arch),
             vec!["wireguard-tools", "iproute2"]
         );
+        let ikev2 = list.iter().find(|e| e.id == "ikev2").unwrap();
+        assert!(ikev2.implemented);
+        assert_eq!(
+            ikev2.source.packages_for_distro(DistroKind::Debian),
+            vec![
+                "charon-systemd",
+                "strongswan-swanctl",
+                "libcharon-extauth-plugins",
+                "libcharon-extra-plugins",
+                "libstrongswan-extra-plugins"
+            ]
+        );
+        assert_eq!(
+            ikev2.source.packages_for_distro(DistroKind::Fedora),
+            vec!["strongswan"]
+        );
+        assert_eq!(
+            ikev2.source.packages_for_distro(DistroKind::Arch),
+            vec!["strongswan"]
+        );
         assert!(find_engine("openvpn").is_some());
+        assert!(find_engine("ikev2").is_some());
         assert!(find_engine("unknown").is_none());
     }
 }

@@ -1,6 +1,7 @@
 pub mod dbus_api;
 pub mod engine;
 pub mod fs_util;
+pub mod ikev2;
 pub mod importer;
 pub mod ovpn;
 pub mod profile;
@@ -18,10 +19,17 @@ pub use engine::{
     PackageSource,
 };
 pub use fs_util::{ensure_private_dir, write_private_file};
+pub use ikev2::{
+    is_full_tunnel_ikev2, parse_sswan, validate_dns_server, validate_ikev2_host,
+    validate_ikev2_identity, validate_ikev2_proposals, validate_search_domain, IkeV2AuthMode,
+    IkeV2Config, IkeV2Error, ParsedSswanImport, DEFAULT_IKEV2_PORT,
+};
 pub use importer::{
-    import_profile_file, ImportError, ImportedProfile, SECRET_KEY_OVPN_CLIENT_KEY,
-    SECRET_KEY_OVPN_EXTRA_SECRETS, SECRET_KEY_OVPN_KEY_PASSPHRASE, SECRET_KEY_OVPN_PASSWORD,
-    SECRET_KEY_OVPN_TLS_KEY, SECRET_KEY_WG_PRESHARED, SECRET_KEY_WG_PRIVATE,
+    import_profile_file, ImportError, ImportedProfile, SECRET_KEY_IKEV2_CLIENT_KEY,
+    SECRET_KEY_IKEV2_KEY_PASSPHRASE, SECRET_KEY_IKEV2_PASSWORD, SECRET_KEY_IKEV2_PSK,
+    SECRET_KEY_OVPN_CLIENT_KEY, SECRET_KEY_OVPN_EXTRA_SECRETS, SECRET_KEY_OVPN_KEY_PASSPHRASE,
+    SECRET_KEY_OVPN_PASSWORD, SECRET_KEY_OVPN_TLS_KEY, SECRET_KEY_WG_PRESHARED,
+    SECRET_KEY_WG_PRIVATE,
 };
 pub use ovpn::{
     extract_ovpn_secrets, extract_profile_openvpn_secrets, generate_ovpn, import_ovpn_file,

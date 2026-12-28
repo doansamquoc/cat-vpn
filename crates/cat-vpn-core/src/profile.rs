@@ -1,3 +1,7 @@
+use crate::ikev2::{
+    validate_dns_server, validate_ikev2_host, validate_ikev2_identity, validate_ikev2_proposals,
+    validate_search_domain, IkeV2Config,
+};
 use crate::protocol::{AuthMode, ThemePreference, TlsKeyMode, TransportProto, VpnProtocol};
 use crate::wireguard::{validate_cidr, validate_endpoint, validate_wg_key, WireGuardConfig};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -111,6 +115,7 @@ impl Default for OpenVpnConfig {
 pub enum ProtocolConfig {
     OpenVpn(OpenVpnConfig),
     WireGuard(WireGuardConfig),
+    IkeV2(IkeV2Config),
 }
 
 impl OpenVpnConfig {
@@ -129,6 +134,7 @@ impl ProtocolConfig {
         match self {
             Self::OpenVpn(_) => VpnProtocol::OpenVpn,
             Self::WireGuard(_) => VpnProtocol::WireGuard,
+            Self::IkeV2(_) => VpnProtocol::IkeV2,
         }
     }
 }
@@ -252,6 +258,20 @@ impl VpnProfile {
         }
     }
 
+    pub fn ikev2(&self) -> Option<&IkeV2Config> {
+        match &self.config {
+            ProtocolConfig::IkeV2(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn ikev2_mut(&mut self) -> Option<&mut IkeV2Config> {
+        match &mut self.config {
+            ProtocolConfig::IkeV2(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
     pub fn subtitle(&self) -> String {
         match &self.config {
             ProtocolConfig::OpenVpn(ovpn) => {
@@ -280,6 +300,19 @@ impl VpnProfile {
                     .map(String::as_str)
                     .unwrap_or("unassigned");
                 format!("{} • {} • {}", self.protocol.display_name(), endpoint, addr)
+            }
+            ProtocolConfig::IkeV2(ike) => {
+                let host = if ike.remote_host.trim().is_empty() {
+                    "custom remote"
+                } else {
+                    ike.remote_host.trim()
+                };
+                format!(
+                    "{} • {} • {}",
+                    self.protocol.display_name(),
+                    host,
+                    ike.auth_mode.short_label()
+                )
             }
         }
     }
@@ -344,6 +377,18 @@ pub enum ValidationError {
     InvalidWgEndpoint,
     #[error("Invalid WireGuard AllowedIPs CIDR: {0}")]
     InvalidWgAllowedIp(String),
+    #[error("Invalid IKEv2 remote subnet CIDR: {0}")]
+    InvalidIkeV2Subnet(String),
+    #[error("Invalid IKEv2 DNS server address: {0}")]
+    InvalidIkeV2Dns(String),
+    #[error("Invalid IKEv2 identity value")]
+    InvalidIkeV2Identity,
+    #[error("Invalid IKEv2 cipher proposals")]
+    InvalidIkeV2Proposals,
+    #[error("Username is required for EAP-MSCHAPv2 authentication")]
+    MissingIkeV2Username,
+    #[error("Pre-shared key is required for PSK authentication")]
+    MissingIkeV2Psk,
 }
 
 /// Validates profile fields before saving or connecting.
@@ -415,6 +460,73 @@ pub fn validate_profile(profile: &VpnProfile) -> Result<(), ValidationError> {
             }
             Ok(())
         }
+        ProtocolConfig::IkeV2(ike) => {
+            let host = ike.remote_host.trim();
+            if host.is_empty() {
+                return Err(ValidationError::EmptyRemoteHost);
+            }
+            if !validate_ikev2_host(host) {
+                return Err(ValidationError::InvalidRemoteHost);
+            }
+            if ike.remote_port == 0 {
+                return Err(ValidationError::InvalidPort);
+            }
+            if let Some(ref rid) = ike.remote_id {
+                if !rid.trim().is_empty() && !validate_ikev2_identity(rid) {
+                    return Err(ValidationError::InvalidIkeV2Identity);
+                }
+            }
+            if let Some(ref lid) = ike.local_id {
+                if !lid.trim().is_empty() && !validate_ikev2_identity(lid) {
+                    return Err(ValidationError::InvalidIkeV2Identity);
+                }
+            }
+            if let Some(ref prop) = ike.ike_proposals {
+                if !prop.trim().is_empty() && !validate_ikev2_proposals(prop) {
+                    return Err(ValidationError::InvalidIkeV2Proposals);
+                }
+            }
+            if let Some(ref prop) = ike.esp_proposals {
+                if !prop.trim().is_empty() && !validate_ikev2_proposals(prop) {
+                    return Err(ValidationError::InvalidIkeV2Proposals);
+                }
+            }
+            for cidr in &ike.remote_subnets {
+                if !validate_cidr(cidr) {
+                    return Err(ValidationError::InvalidIkeV2Subnet(cidr.clone()));
+                }
+            }
+            for dns in &ike.dns_servers {
+                if !validate_dns_server(dns) {
+                    return Err(ValidationError::InvalidIkeV2Dns(dns.clone()));
+                }
+            }
+            for dom in &ike.dns_search_domains {
+                if !validate_search_domain(dom) {
+                    return Err(ValidationError::InvalidIkeV2Dns(dom.clone()));
+                }
+            }
+            if ike.auth_mode.needs_username_password()
+                && ike.username.as_deref().unwrap_or("").trim().is_empty()
+            {
+                return Err(ValidationError::MissingIkeV2Username);
+            }
+            if ike.auth_mode.needs_psk() && !ike.has_psk {
+                return Err(ValidationError::MissingIkeV2Psk);
+            }
+            if ike.auth_mode.needs_client_cert()
+                && (ike
+                    .client_cert_pem
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                    || !ike.has_client_key)
+            {
+                return Err(ValidationError::MissingClientCertOrKey);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -477,5 +589,52 @@ mod tests {
         assert!(validate_profile(&profile).is_ok());
         assert!(profile.subtitle().contains("WireGuard"));
         assert!(profile.subtitle().contains("wg.example.com:51820"));
+    }
+
+    #[test]
+    fn validates_ikev2_profiles_across_auth_modes() {
+        use crate::ikev2::{IkeV2AuthMode, IkeV2Config};
+
+        let eap = VpnProfile::new_manual_config(
+            "Corp IKEv2".into(),
+            ProtocolConfig::IkeV2(IkeV2Config {
+                remote_host: "vpn.corp.example".into(),
+                auth_mode: IkeV2AuthMode::EapMschapv2,
+                username: Some("alice".into()),
+                ..Default::default()
+            }),
+        );
+        assert!(validate_profile(&eap).is_ok());
+        assert!(eap.subtitle().contains("IKEv2 / IPsec"));
+        assert!(eap.subtitle().contains("EAP-MSCHAPv2"));
+
+        let missing_psk = VpnProfile::new_manual_config(
+            "Site PSK".into(),
+            ProtocolConfig::IkeV2(IkeV2Config {
+                remote_host: "203.0.113.5".into(),
+                auth_mode: IkeV2AuthMode::Psk,
+                has_psk: false,
+                ..Default::default()
+            }),
+        );
+        assert!(matches!(
+            validate_profile(&missing_psk),
+            Err(ValidationError::MissingIkeV2Psk)
+        ));
+
+        let missing_cert = VpnProfile::new_manual_config(
+            "mTLS IKEv2".into(),
+            ProtocolConfig::IkeV2(IkeV2Config {
+                remote_host: "vpn.corp.example".into(),
+                auth_mode: IkeV2AuthMode::Certificate,
+                client_cert_pem: None,
+                has_client_key: true,
+                ..Default::default()
+            }),
+        );
+        assert!(matches!(
+            validate_profile(&missing_cert),
+            Err(ValidationError::MissingClientCertOrKey)
+        ));
     }
 }

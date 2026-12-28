@@ -151,6 +151,10 @@ impl ProfileStore {
                 let conf = generate_wg_conf(wg, None, None);
                 write_private_file(&dir.join("config.conf"), &conf)?;
             }
+            ProtocolConfig::IkeV2(_) => {
+                // IKEv2 profiles store non-secret metadata in profile.json and push
+                // configs/secrets in memory over VICI without writing plaintext files.
+            }
         }
         Ok(())
     }
