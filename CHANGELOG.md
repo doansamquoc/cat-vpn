@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Moved **Auto-connect on Startup** directly onto individual profiles and removed legacy single-profile selection state (`f84b8c7`).
 
 ### Fixed
+- Styled destructive menu item hover and active backgrounds with a subtle red tint instead of the neutral hover color.
 - Restricted **Auto-reconnect on drop** to sessions that previously reached `Connected`, while allowing retry on initial failures for startup auto-connect (`e4bfc25`).
 - Prevented `SIGSEGV` crashes when closing floating authentication and web-auth dialogs by guarding `AdwDialog::force_close()` with a once-flag and clearing active dialog references on all close paths (`dbe67da`).
 - Set X11 `WM_CLASS` to the application ID (`io.github.catvpn`) (`e93e8ef`).

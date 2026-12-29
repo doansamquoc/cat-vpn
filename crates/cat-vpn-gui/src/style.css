@@ -15,6 +15,8 @@
 @define-color app_metric_bg alpha(@window_fg_color, 0.08);
 @define-color app_hover_bg alpha(@window_fg_color, 0.10);
 @define-color app_active_bg alpha(@window_fg_color, 0.19);
+@define-color app_error_hover_bg alpha(@error_color, 0.12);
+@define-color app_error_active_bg alpha(@error_color, 0.20);
 @define-color app_accent @accent_color;
 @define-color app_success @success_color;
 @define-color app_warning @warning_color;
@@ -150,4 +152,12 @@ button.app-menu-item:active {
 button.app-menu-item.error,
 button.app-menu-item.error label {
     color: @app_error;
+}
+
+button.app-menu-item.error:hover {
+    background-color: @app_error_hover_bg;
+}
+
+button.app-menu-item.error:active {
+    background-color: @app_error_active_bg;
 }
